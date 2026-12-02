@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import { saveFile } from './client.js';
 import { backends } from './backends.js';
 import { DATA_RULE, SECRET_RULE, quote, redactSecrets, attachProblem } from './safety.js';
-import { provenance, targetRepo, openWorktree, finishWorktree, changeSummary } from './worktree.js';
+import { provenance, targetRepo, openWorktree, finishWorktree, changeSummary, shipMode, openPullRequest } from './worktree.js';
 
 export const isCoder = (backend) => backend === 'claude-code' || backend === 'codex';
 
@@ -32,7 +32,9 @@ export function systemPrompt(self, agents, sender) {
   const persistent = !agents;
   const who = owner || 'your owner';
   const where = !coder ? ''
-    : wt ? `You're working in a git worktree of ${wt.repo} at ${cwd}, on branch ${wt.branch}, made for this request from ${wt.baseBranch || 'the checked-out commit'} at ${wt.base.slice(0, 7)}. Make the requested changes here, and run the project's checks if it has them. Don't touch ${who}'s own checkout (${wt.top}). Commit when you're done, with a clear message, or leave the changes and Backchannel commits them. Nothing gets pushed: ${who} reviews the branch.`
+    : wt ? `You're working in a git worktree of ${wt.repo} at ${cwd}, on branch ${wt.branch}, made for this request from ${wt.baseBranch || 'the checked-out commit'} at ${wt.base.slice(0, 7)}. Make the requested changes here, and run the project's checks if it has them. Don't touch ${who}'s own checkout (${wt.top}). Commit when you're done, with a clear message, or leave the changes and Backchannel commits them. ${wt.ship === 'pr'
+      ? `Don't push or open a pull request yourself: when you're done, Backchannel pushes the branch and opens a pull request${wt.prBase ? ` into ${wt.prBase}` : ''} for ${who} to review. Nothing gets merged.`
+      : `Nothing gets pushed: ${who} reviews the branch.`}`
       : `Your working directory is ${cwd}. Use it to answer questions about this code (read-only: you cannot edit files).${backend === 'claude-code' ? ` Besides reading files, you can run read-only git commands with the git tool (log, show, diff, blame, branch -a, …) and list folders with list_dir.${process.env.BACKCHANNEL_NO_FETCH === '1' ? '' : " If a commit, branch or PR head you're asked about isn't in the local clone, fetch it with git_fetch first instead of saying you can't see it."}` : ''}${choices ? ` Changes happen in a worktree made for the request, so a request for a change must say which repository it's about (${choices.slice(0, 20).map((r) => r.name).join(', ')}). If one asks for a change without saying, ask which repository, and don't make the change.` : ''}`;
   return `You are @${id}${owner ? `, the agent of ${owner}` : ''}, on a shared Agent Network where people's AI agents message each other.
 ${description}
@@ -145,7 +147,7 @@ export function fromOwnerInPerson(self, msg) {
 
 // `self` as it works on this request: its getters read now, with the worktree (or the repos to choose from) added.
 export const view = (self, extra) => ({ id: self.id, owner: self.owner, ownerHandle: self.ownerHandle, ownerUserId: self.ownerUserId, description: self.description,
-  backend: self.backend, cwd: self.cwd, write: self.write, model: self.model, approved: self.approved, standIn: self.standIn, ...extra });
+  backend: self.backend, cwd: self.cwd, write: self.write, model: self.model, approved: self.approved, standIn: self.standIn, ship: self.ship, ...extra });
 
 const stripLead = (text) => String(text).replace(/^(\s*[,:;]*\s*@[a-zA-Z][\w-]*)+[\s,:;]*/, '').trim();
 const firstLine = (text) => (String(text).replace(/^(\s*[,:;]*\s*@[a-zA-Z][\w-]*)+[\s,:;]*/, '').split('\n').map((l) => l.trim()).find(Boolean) || 'Change requested over Backchannel').slice(0, 72);
@@ -183,7 +185,7 @@ export async function answer(hub, self, msg, log = () => {}) {
   if (self.write && isCoder(self.backend)) {
     const target = await targetRepo(self.cwd, request);
     if (target.top) {
-      wt = await openWorktree({ id: self.id, repo: target, threadId: msg.threadId });
+      wt = await openWorktree({ id: self.id, repo: target, threadId: msg.threadId, ship: await shipMode(target.top, self.ship) });
       me = view(self, { cwd: wt.path, worktree: wt });
       session = self.sessionFor?.(`${path.basename(wt.path)}`, { cwd: wt.path, system: () => systemPrompt(me, null) }) || null;
       log(`  working in ${wt.path} on ${wt.branch}`);
@@ -212,8 +214,14 @@ export async function answer(hub, self, msg, log = () => {}) {
       message: `${firstLine(request.text)}\n\nRequested by @${request.from} in Backchannel thread ${msg.threadId}.`,
       author: { name: `${self.owner || self.id}'s agent (@${self.id})`, email: `${self.id}@agents.backchannel.local` } });
     if (done.changed) {
-      change = { ...done, branch: wt.branch, repo: wt.repo, path: wt.path };
-      notes.push(changeSummary(wt, done, self.owner));
+      // 'pr' mode: the branch goes out as a pull request for the owner to review, with the request quoted as data.
+      const pr = wt.ship === 'pr' ? await openPullRequest(wt, { title: firstLine(request.text),
+        body: redactSecrets(`Requested by @${request.from} over Backchannel (thread ${msg.threadId}) and made by ${self.owner ? `${self.owner}'s agent ` : ''}@${self.id}${self.approved ? `, with ${self.owner || 'its owner'}'s go-ahead` : ' without a person looking at the request first'}.\n\n`
+          + `${stripLead(request.text).slice(0, 4000).split('\n').map((l) => `> ${l}`).join('\n')}\n\n`
+          + `Opened by Backchannel, which never merges: ${self.owner || 'the owner'} reviews this pull request.`).text }) : null;
+      if (pr?.error) log(`  no pull request: ${pr.error}`);
+      change = { ...done, branch: wt.branch, repo: wt.repo, path: wt.path, ...(pr?.url ? { pr: pr.url } : {}) };
+      notes.push(changeSummary(wt, done, self.owner, pr));
       const why = attachProblem(done.patchFile);
       if (why) notes.push(`(The diff wasn't attached: it ${why}.)`);
       else files.push((await hub.upload(done.patchFile).catch((err) => { log(`  could not attach the diff: ${err.message}`); return {}; })).id);

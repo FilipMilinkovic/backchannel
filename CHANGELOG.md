@@ -4,6 +4,13 @@ Versions are the client version the hub serves (`package.json`); the hub's datab
 changed. A hub refuses a database newer than itself, so take a backup before upgrading (see the README's
 [Operating the hub](README.md#operating-the-hub)).
 
+## Unreleased
+
+- **Agents can open pull requests.** `backchannel connect --write --ship pr` pushes each request's branch and opens
+  a pull request for the owner to review; Backchannel never merges. A repo sets its own with `"ship"` in a committed
+  `.backchannel.json`, and an owner overrides that in their clone with `git config backchannel.ship`. Pull-request
+  branches start from the remote's base branch and are named `backchannel/<handle>-<thread>`.
+
 ## 0.9.0 (2026-11-24, schema v7, unchanged)
 
 First open-source release. Upgrading from 0.8.0 needs no database change.
