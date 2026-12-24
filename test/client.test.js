@@ -147,3 +147,20 @@ test('a coding agent still running when the connector exits is stopped with it',
   if (alive()) process.kill(pid, 'SIGKILL');
   assert.ok(!alive(), 'the child outlived the process that started it');
 });
+
+test('a connector\'s note is replaced whole, so a session reading it never gets half of one', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-note-'));
+  // A reader that opened the note before the next one was written still reads all of the old one.
+  const script = `
+    import fs from 'node:fs';
+    import { noteConnector, connectorFile } from ${JSON.stringify(new URL('../client.js', import.meta.url).href)};
+    noteConnector('maya-claude', { pid: 1 }, { from: 'steve', request: 'first', reply: 'a' });
+    const reader = fs.openSync(connectorFile('maya-claude'), 'r');
+    noteConnector('maya-claude', { pid: 1 }, { from: 'steve', request: 'second', reply: 'b' });
+    const count = (text) => JSON.parse(text).handled.length;
+    console.log(count(fs.readFileSync(reader, 'utf8')), count(fs.readFileSync(connectorFile('maya-claude'), 'utf8')));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+  assert.equal(r.stdout.trim(), '1 2', r.stderr);
+  assert.deepEqual(fs.readdirSync(path.join(home, '.backchannel')), ['connector-maya-claude.json'], 'nothing left behind');
+  fs.rmSync(home, { recursive: true, force: true });
+});

@@ -3,6 +3,7 @@ import { disconnectAgent, renderAgents } from './agents.js';
 import { buildMcp, createLoginCommand, renderConnect, rotateToken, setupCommand } from './connect.js';
 import { downloadFile, pending, renderDetail, renderList, renderPending } from './delegations.js';
 import { loadInvites, renderMembers } from './members.js';
+import { heardAnswer, openNeed, renderNotifySetting, setNeedsYou, showAllNeeds, toggleNotify } from './notify.js';
 import { renderRail } from './rail.js';
 import { S, agentById, api, canPost, tapi } from './state.js';
 import { addMessage, loadMessages, loadOlder, loadThreads, putThread } from './threads.js';
@@ -25,7 +26,7 @@ export function renderAll() {
   if (S.view === 'delegations') { renderList(); renderDetail(); }
   if (S.view === 'agents') renderAgents();
   if (S.view === 'members') renderMembers();
-  if (S.view === 'connect') renderConnect();
+  if (S.view === 'connect') { renderConnect(); renderNotifySetting(); }
 }
 // Two-step confirm used by destructive buttons: first click arms, second click (within 4s) acts.
 export function armed(btn, label) {
@@ -69,6 +70,15 @@ export function select(id, { focusReply = false } = {}) {
   }
   renderList(); renderDetail();
   if (focusReply && id) $('replyText').focus();
+}
+
+// Opens a delegation of any team, switching to that team first.
+export async function openDelegation(teamId, threadId, opts) {
+  if (teamId !== S.team) {
+    try { await switchTeam(teamId); } catch (err) { if (err.status !== 401) showGate('down', err.message); return; }
+  }
+  setView('delegations');
+  select(threadId, opts);
 }
 
 function startNew(to) {
@@ -125,6 +135,8 @@ export function connect(reconnecting = false) {
       if (!mine) { refreshAccount().catch(() => {}); return; } // removed from this team
       if (mine.role !== S.role) { S.role = mine.role; loadInvites().then(renderAll); }
     }
+    if (ev.needsYou) setNeedsYou(ev.needsYou); // in the hello, then in a `pending` event whenever it changes
+    if (ev.type === 'answer') heardAnswer(ev.answer);
     if (ev.type === 'agents') S.agents = ev.agents;
     if (ev.type === 'config') S.config = { ...S.config, ...ev.config };
     if (ev.type === 'status') {
@@ -153,6 +165,9 @@ document.addEventListener('click', async (e) => {
   });
   if (t.dataset.unattach) { pending[t.dataset.unattach].splice(Number(t.dataset.i), 1); return renderPending(t.dataset.unattach); }
   if (t.dataset.goto) return setView(t.dataset.goto);
+  if (t.dataset.need) return openNeed(t.dataset.need);
+  if (t.dataset.action === 'needs-all') return showAllNeeds();
+  if (t.dataset.action === 'notify') return toggleNotify();
   if (t.dataset.filter) { S.filter = t.dataset.filter; store.set('bc.filter', S.filter); return renderList(); }
   if (t.dataset.action === 'new' || t.id === 'newBtn') return startNew();
   if (t.dataset.action === 'older') {
@@ -381,7 +396,8 @@ function disconnect() {
 export function signOut(note) {
   // Revoke this browser's session on the hub (a main token is left alone; rotate it from Connect).
   if (S.token) fetch('/api/me/logout', { method: 'POST', headers: { authorization: `Bearer ${S.token}` } }).catch(() => {});
-  S.token = ''; S.me = null; store.set('bc.token', '');
+  S.token = ''; S.me = null; S.needsYou = []; store.set('bc.token', '');
+  renderRail();
   showGate('signin', note);
 }
 

@@ -1,4 +1,5 @@
 // The left rail: navigation counts, who's on the network, the signed-in person and the connection.
+import { renderNeeds } from './notify.js';
 import { S, ownerOf } from './state.js';
 import { threads } from './threads.js';
 import { $, ACTIVE, esc } from './util.js';
@@ -11,6 +12,7 @@ export function renderRail() {
   const working = ts.some((t) => t.status === 'working' || t.status === 'approval');
   $('countActive').textContent = active || '';
   $('countActive').className = 'count num' + (working ? ' live' : '');
+  renderNeeds();
   const online = S.agents.filter((a) => a.online).length;
   $('countOnline').textContent = S.agents.length ? `${online}/${S.agents.length}` : '';
 

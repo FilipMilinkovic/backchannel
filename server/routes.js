@@ -3,12 +3,14 @@ import crypto from 'node:crypto';
 import { HANDLE, ROLES, newId, newToken, hashToken, publicUser, httpError, authenticate, stillValid, requireRole } from './auth.js';
 import { cleanRemote } from './util.js';
 import { buildThread, present } from './threads.js';
+import { createPending } from './pending.js';
 import { parseScopes, scopedRoute, ownsHandle, MAX_SCOPED_TOKENS } from './scopes.js';
 
 const LOGIN_TTL_MS = 60_000;
 // After this many takes that never got an answer or an acknowledgement, a message is dropped from the inbox.
 export const MAX_ATTEMPTS = 3;
 const MAX_ATTACHMENTS = 20;
+const PENDING_DELAY_MS = 100;
 const FILE_PATH = /^\/api\/teams\/[a-f0-9]+\/files$/;
 
 // A file name safe to store and to put in a download header: no folders, control characters or quotes.
@@ -22,7 +24,7 @@ const fileType = (raw) => {
 };
 const fileView = ({ id, name, type, size }) => ({ id, name, type, size });
 
-export function createApi({ repo, rt, config, publicUrl, limits }) {
+export function createApi({ repo, rt, config, publicUrl, limits, onError = () => {} }) {
   // A message a connector or stand-in took stays leased this long, renewed while the agent reports it's working.
   const LEASE_MS = config.inboxLeaseSeconds * 1000;
   // ---------- views ----------
@@ -57,9 +59,57 @@ export function createApi({ repo, rt, config, publicUrl, limits }) {
   const broadcastThread = (teamId, threadId) => {
     const row = repo.thread(teamId, threadId);
     if (row) rt.broadcast(teamId, { type: 'thread', thread: threadView(teamId)(row) });
+    pendingChanged(teamId);
   };
-  const broadcastAgents = (teamId) => rt.broadcast(teamId, { type: 'agents', agents: agentList(teamId) });
-  const broadcastMembers = (teamId) => rt.broadcast(teamId, { type: 'members', members: members(teamId) });
+  const broadcastAgents = (teamId) => { rt.broadcast(teamId, { type: 'agents', agents: agentList(teamId) }); pendingChanged(teamId); };
+  const broadcastMembers = (teamId) => { rt.broadcast(teamId, { type: 'members', members: members(teamId) }); pendingChanged(teamId); };
+
+  // ---------- notifications ----------
+  // What needs each person (pending.js) goes out on their open streams when it changes: once per burst of changes in
+  // `teamId`, or in any team without one.
+  const attention = createPending({ repo, rt, threadView });
+  const changed = new Set();
+  let flushing = null;
+  function pendingChanged(teamId = null) {
+    if (!rt.sseClients.size) return;
+    changed.add(teamId);
+    flushing ||= setTimeout(flushPending, PENDING_DELAY_MS).unref();
+  }
+  function flushPending() {
+    const teams = [...changed];
+    changed.clear(); flushing = null;
+    try {
+      const rows = new Map();
+      const rowsOf = (id) => { if (!rows.has(id)) rows.set(id, repo.openThreads(id)); return rows.get(id); };
+      for (const userId of new Set([...rt.sseClients].map((c) => c.userId))) {
+        const open = [...rt.sseClients].filter((c) => c.userId === userId);
+        // Someone just removed from a team is no longer its member, but may still be shown something from it.
+        if (!teams.includes(null) && !teams.some((id) => repo.member(id, userId)) && open.every((c) => c.needsYou === '[]')) continue;
+        const needsYou = attention.needsYou(userId, rowsOf), key = JSON.stringify(needsYou);
+        for (const c of open) if (c.needsYou !== key) { c.needsYou = key; rt.write(c, `data: ${JSON.stringify({ type: 'pending', needsYou })}\n\n`); }
+      }
+    } catch (err) { onError(err); }
+  }
+  // Someone who delegated in person hears when nobody owes them an answer any more. (What an agent asked goes back to
+  // the agent.)
+  function announceAnswer(team, msg) {
+    const row = repo.thread(team.id, msg.threadId);
+    if (msg.fromKind !== 'agent' || msg.kind === 'needs-owner' || row?.fromKind !== 'user') return;
+    const asker = repo.userByHandle(row.from);
+    if (!asker || !repo.member(team.id, asker.id) || threadView(team.id)(row).waitingOn.length) return;
+    const outcome = msg.note ? 'hit the reply limit' : { error: 'couldn\'t finish your request', declined: 'declined your request' }[msg.kind] || 'answered';
+    rt.sendUser(asker.id, { type: 'answer', answer: { id: msg.id, teamId: team.id, team: team.name, threadId: row.id, title: row.title, from: msg.from,
+      headline: `@${msg.from} ${outcome}` } });
+  }
+  // Opens a live stream: a hello with how things stand, then events as they happen.
+  function openStream(res, auth, teamId, hello) {
+    const needsYou = attention.needsYou(auth.user.id);
+    const release = limits.streams.acquire(limitKey(auth)); // the same budget as long polls
+    res.on('close', release);
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    res.write(`data: ${JSON.stringify({ type: 'hello', ...hello, needsYou })}\n\n`);
+    rt.addClient({ res, teamId, userId: auth.user.id, auth, needsYou: JSON.stringify(needsYou) });
+  }
   function agentCard(a) {
     return { protocolVersion: 'agent-network/0.1 (A2A-shaped)', name: a.name, description: a.description,
       url: `${publicUrl()}/api/teams/${a.teamId}/agents/${a.id}`, version: '0.1.0', provider: { organization: a.owner || 'unknown' },
@@ -76,7 +126,7 @@ export function createApi({ repo, rt, config, publicUrl, limits }) {
   function revalidateStreams() {
     const now = Date.now();
     rt.revalidate((c) => {
-      if (!stillValid(repo, c.auth) || !repo.member(c.teamId, c.userId)) return false;
+      if (!stillValid(repo, c.auth) || (c.teamId && !repo.member(c.teamId, c.userId))) return false;
       if (c.auth.sessionHash) {
         const s = repo.sessionByHash(c.auth.sessionHash);
         if (now - s.lastUsedAt > config.sessionDays * 86_400_000) return false;
@@ -205,6 +255,12 @@ export function createApi({ repo, rt, config, publicUrl, limits }) {
     let recipients = Array.isArray(b.to) ? b.to.map((id) => id.toLowerCase()) : leadingMentions(text);
     if (!Array.isArray(b.to) && !recipients.length && parent?.fromKind === 'agent') recipients = [parent.from];
     msg.to = [...new Set(recipients)].filter((id) => fromKind !== 'agent' || id !== from);
+    // Someone answering in person a message sent to their agents: those agents don't owe it an answer any more. (Unless
+    // the answer goes to the agent itself, to finish the request with.)
+    if (msg.reply && fromKind === 'user' && !scope) {
+      const answered = (parent.to || []).filter((id) => !msg.to.includes(id) && repo.agent(team.id, id)?.ownerUserId === user.id);
+      if (answered.length) msg.answersFor = answered;
+    }
     if (scope) {
       if (msg.to.some((id) => !scope.scopes.postTo.includes(id))) {
         throw httpError(403, `this token can only message ${scope.scopes.postTo.map((h) => '@' + h).join(', ')}`);
@@ -237,11 +293,14 @@ export function createApi({ repo, rt, config, publicUrl, limits }) {
       if (!msg.note) for (const id of targets) repo.enqueue(team.id, id, msg.id);
       // An agent answering a message is done with it: its lease (if any) ends here.
       if (fromKind === 'agent' && parent) repo.ack(team.id, from, [parent.id]);
+      for (const id of msg.answersFor || []) repo.ack(team.id, id, [parent.id]);
       rebuildThread(team.id, msg.threadId);
     });
     if (!msg.note) for (const id of targets) rt.wake(team.id, id);
+    for (const id of msg.answersFor || []) rt.wake(team.id, id); // its sessions drop the message
     rt.broadcast(team.id, { type: 'message', message: msg });
     broadcastThread(team.id, msg.threadId);
+    announceAnswer(team, msg);
     return msg;
   }
 
@@ -400,6 +459,9 @@ export function createApi({ repo, rt, config, publicUrl, limits }) {
     if (scopes && !p.startsWith('/api/teams/') && !(p === '/api/me/logout' && req.method === 'POST')) {
       throw httpError(403, "this token is scoped and can't do that");
     }
+    // What needs this person in any of their teams (and what they're waiting for), once or as a live stream.
+    if (p === '/api/me/pending' && req.method === 'GET') return send(res, 200, { needsYou: attention.needsYou(user.id), waitingOn: attention.waitingOn(user) });
+    if (p === '/api/me/events' && req.method === 'GET') return openStream(res, auth, null, { user: publicUser(user) });
     // Scoped tokens, for automation (server/scopes.js). Only a full sign-in can make, list or revoke them.
     if (p === '/api/me/scoped-tokens' && req.method === 'POST') {
       const wanted = parseScopes(b, repo.teamsForUser(user.id), { handle: user.handle, agentIdsIn: (teamId) => repo.agentIdsOf(teamId, user.id) });
@@ -512,12 +574,7 @@ export function createApi({ repo, rt, config, publicUrl, limits }) {
       return send(res, 200, { ok: true });
     }
     if (rest === '/events' && req.method === 'GET') {
-      const release = limits.streams.acquire(limitKey(auth)); // the same budget as long polls
-      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
-      res.write(`data: ${JSON.stringify({ type: 'hello', agents: agentList(team.id), config: teamConfig(team), members: members(team.id), role: member.role })}\n\n`);
-      res.on('close', release);
-      rt.addClient({ res, teamId: team.id, userId: user.id, auth });
-      return;
+      return openStream(res, auth, team.id, { agents: agentList(team.id), config: teamConfig(team), members: members(team.id), role: member.role });
     }
     if (rest === '/agents' && req.method === 'GET') return send(res, 200, agentList(team.id));
     if (rest === '/agents' && req.method === 'POST') {
@@ -599,7 +656,7 @@ export function createApi({ repo, rt, config, publicUrl, limits }) {
           // `lease` (seconds): keep the messages leased instead of removing them, e.g. while a stand-in answers.
           if (b.lease !== undefined && (!Number.isInteger(b.lease) || b.lease < 10 || b.lease > 3600)) throw httpError(400, 'lease must be a whole number of seconds from 10 to 3600');
           const messages = repo.claimInbox(team.id, a.id, ids(), (b.lease || 0) * 1000);
-          if (messages.length) rt.wake(team.id, a.id); // other sessions sharing the handle drop them from their view
+          if (messages.length) { rt.wake(team.id, a.id); pendingChanged(team.id); } // other sessions sharing the handle drop them from their view
           return send(res, 200, { messages });
         }
         if (m[2] === 'ack') return send(res, 200, { acked: repo.ack(team.id, a.id, ids()) });
@@ -614,12 +671,14 @@ export function createApi({ repo, rt, config, publicUrl, limits }) {
         if (b.threadId && (typeof b.threadId !== 'string' || !repo.threadExists(team.id, b.threadId))) throw httpError(404, 'unknown thread');
         if (b.threadId && scope && !scope.canRead(b.threadId)) throw httpError(404, 'unknown thread');
         const pr = rt.presenceOf(team.id, a.id);
+        const before = `${pr.state} ${pr.stateThread}`;
         pr.state = ['working', 'approval'].includes(b.state) ? b.state : 'idle';
         pr.stateThread = pr.state === 'idle' ? null : b.threadId || null;
         pr.lastSeen = Date.now();
         // Reporting work keeps whatever the agent took leased.
         if (pr.state !== 'idle') repo.extendLeases(team.id, a.id, Date.now() + LEASE_MS);
         rt.broadcast(team.id, { type: 'status', id: a.id, state: pr.state, threadId: pr.stateThread });
+        if (before !== `${pr.state} ${pr.stateThread}`) pendingChanged(team.id); // not on every "still working"
         return send(res, 200, { ok: true });
       }
     }
@@ -702,6 +761,7 @@ export function createApi({ repo, rt, config, publicUrl, limits }) {
     throw httpError(404, 'no such endpoint');
   }
   handle.broadcastAgents = broadcastAgents;
+  handle.pendingChanged = pendingChanged;
   // Leases that ran out put their messages back (and wake the agent); ones that keep failing are dropped.
   handle.expireLeases = (log) => {
     const { back, dropped } = repo.expireLeases(Date.now(), MAX_ATTEMPTS);

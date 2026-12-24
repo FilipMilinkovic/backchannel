@@ -5,7 +5,7 @@ export const ONLINE_MS = 40_000;
 const MAX_BUFFERED = 1_000_000;
 
 export function createRealtime() {
-  const sseClients = new Set(); // { res, teamId, userId }
+  const sseClients = new Set(); // { res, teamId, userId, auth, needsYou }; teamId is null for a person's own stream
   const waiters = new Map();    // agentKey -> [wake]
   const presence = new Map();   // agentKey -> { lastSeen, state, stateThread }; the object's identity marks one registration
 
@@ -23,12 +23,16 @@ export function createRealtime() {
       const data = `data: ${JSON.stringify(event)}\n\n`;
       for (const c of sseClients) if (c.teamId === teamId) this.write(c, data);
     },
+    // To every stream one person has open, whichever team it follows.
+    sendUser(userId, event) {
+      const data = `data: ${JSON.stringify(event)}\n\n`;
+      for (const c of sseClients) if (c.userId === userId) this.write(c, data);
+    },
     // A reader that stops reading is dropped once 1 MB is buffered for it; the browser reconnects and reloads.
     write(c, data) {
       if (c.res.writableLength > MAX_BUFFERED) { c.res.destroy(); sseClients.delete(c); return; }
       c.res.write(data);
     },
-    // client: { res, teamId, userId, auth }
     addClient(client) { sseClients.add(client); client.res.on('close', () => sseClients.delete(client)); },
     // Ends streams whose credential or membership no longer holds (logout, session eviction or expiry, rotation, removal).
     revalidate(isValid) {
