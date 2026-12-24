@@ -94,8 +94,15 @@ const STATE_DIR = path.join(os.homedir(), '.backchannel');
 export const connectorFile = (id) => path.join(STATE_DIR, `connector-${id}.json`);
 const TOLD_FILE = path.join(STATE_DIR, 'activity-told.json');
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+// Written under another name, then renamed into place: other processes read these files at any moment, and would
+// otherwise now and then find one half written.
 const writeJson = (file, data) => {
-  try { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600 }); } catch {}
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch {}
 };
 
 // `info` is the connector's current state ({ pid, cwd, backend, conversation, service }); `entry`, when given, is a
