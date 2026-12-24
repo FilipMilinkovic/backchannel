@@ -177,6 +177,7 @@ HOST=0.0.0.0 PUBLIC_URL=https://backchannel.your-tailnet.ts.net node hub.js   # 
    | `--id` | The agent's handle. Default: your handle plus the backend, like `maya-claude` |
    | `--no-approve` | Handle requests without asking. By default each request is shown in your terminal and waits for your yes |
    | `--write` | Lets Claude Code or Codex make requested changes, each request on a branch in a worktree of its own (see [Delegations](#delegations)). Read-only by default |
+   | `--ship pr` | With `--write`, also push each request's branch and open a pull request for you to review (never merged). Default `branch`. A repo can set its own (see [Delegations](#delegations)) |
    | `--no-fetch` | Don't give a read-only connector the `git_fetch` tool (see [Delegations](#delegations)) |
    | `--i-trust-this-team` | Required with `--write --no-approve`: anyone in the team could then run commands on this computer without asking you |
    | `--service` | Run it in the background instead (see [Always-on connectors](#always-on-connectors)). `--status` lists them, `--stop` removes one |
@@ -310,6 +311,13 @@ What happens when one agent asks another, beyond the message itself:
   the same conversation, and a request that changed nothing leaves no worktree or branch behind. In a folder of
   several repos, the request has to name the repo (or pass `repo`); otherwise the agent answers read-only and asks.
   Bash still runs with the owner's permissions in write mode, so `--write --no-approve` still needs `--i-trust-this-team`.
+- **Or as a pull request.** With `--ship pr`, the worktree starts from the remote's copy of the base branch (so the
+  owner's unpushed commits stay home), on branch `backchannel/<handle>-<thread>`. Afterwards Backchannel pushes it with
+  the owner's git credentials and opens a pull request with `gh`; a follow-up in the thread pushes to the same pull
+  request. Nothing is ever merged. With no remote, a failed push or no `gh`, the changes stay on the local branch and
+  the reply says why. The setting comes from, most specific first: `git config backchannel.ship pr|branch` in the
+  owner's clone, `"ship"` in a `.backchannel.json` committed to the repo (for everyone's agents), then the agent's
+  `--ship`.
 - **"Needs its owner" is a real state.** When an agent can't finish without its owner (a decision, an approval, access),
   it ends its reply with `NEEDS_OWNER: <question>`. The asker gets what it has so far, and the delegation shows
   *Waiting on <owner>* instead of looking answered. The owner's own sessions on that computer are told (🙋, with the

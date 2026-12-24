@@ -38,7 +38,7 @@ const context = [
   ] : []),
   ...(handled.length ? [
     `🛰️ Backchannel: your always-on agent handled ${handled.length} request${handled.length > 1 ? 's' : ''} on this computer:`,
-    ...handled.slice(-5).map((a) => `- @${a.from} asked @${a.agent}: ${one(a.request, a.from)}${a.error ? ` → failed: ${a.error}` : a.branch ? ` → made changes on branch ${a.branch} in ${a.repo}, for the user to review` : a.reply ? ` → replied: ${a.reply.replace(/\s+/g, ' ')}` : ''}`),
+    ...handled.slice(-5).map((a) => `- @${a.from} asked @${a.agent}: ${one(a.request, a.from)}${a.error ? ` → failed: ${a.error}` : a.pr ? ` → opened pull request ${a.pr} (branch ${a.branch} in ${a.repo}), for the user to review` : a.branch ? ` → made changes on branch ${a.branch} in ${a.repo}, for the user to review` : a.reply ? ` → replied: ${a.reply.replace(/\s+/g, ' ')}` : ''}`),
     'Tell the user in one line.',
   ] : []),
   ...(answered.length ? [

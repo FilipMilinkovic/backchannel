@@ -31,6 +31,7 @@ try { parsed = parseArgs({
     write: { type: 'boolean', default: false },  // let claude-code/codex edit files
     approve: { type: 'boolean', default: true }, // owner confirms each request in this terminal (--no-approve to skip)
     'i-trust-this-team': { type: 'boolean', default: false }, // required for --write --no-approve
+    ship: { type: 'string', default: 'branch' },    // where --write changes go: a local branch, or a pull request (pr)
     persistent: { type: 'boolean', default: true }, // coding agents keep one conversation across requests
     fetch: { type: 'boolean', default: true },      // read-only Claude Code may git fetch from the repo's remotes
     fresh: { type: 'boolean', default: false },     // forget that conversation and start a new one
@@ -43,11 +44,14 @@ try { parsed = parseArgs({
   },
 }); } catch (err) { console.error(`${err.message}\nSee: backchannel connect --help`); process.exit(1); }
 const { values: opt } = parsed;
-const USAGE = `usage: backchannel connect [--backend claude-code|codex|openai|grok|echo] [--cwd dir] [--id handle] [--write] [--no-approve]
+const USAGE = `usage: backchannel connect [--backend claude-code|codex|openai|grok|echo] [--cwd dir] [--id handle] [--write [--ship branch|pr]] [--no-approve]
                           [--service | --stop | --status] [--no-persistent] [--fresh] [--no-fetch] [--team name] [--model name]
   Defaults: Claude Code (or Codex if that's what's installed), the current folder, @<you>-claude, read-only,
   and it asks you in this terminal before handling each request.
   --write with --no-approve also needs --i-trust-this-team: anyone in the team could then run commands on this computer.
+  --write makes each requested change on a branch of its own. --ship pr also pushes that branch and opens a pull
+  request (with your git credentials and gh) for you to review; nothing is ever merged. A repo can set its own:
+  "ship" in a committed .backchannel.json, or \`git config backchannel.ship pr|branch\` in your clone, which wins.
   Coding agents keep one conversation across requests and pick it up again after a restart. --fresh starts a new
   one; --no-persistent runs each request on its own, as before.
   Claude Code can fetch new commits from the repo's remotes (git fetch, never touching your branches or files) when
@@ -113,6 +117,8 @@ If that's really what you want, add --i-trust-this-team. Otherwise drop --write 
     : `--write --no-approve lets anyone in your team run commands and change files on this computer without asking you.
 If that's really what you want, add --i-trust-this-team. Otherwise drop --no-approve, and you'll approve each request here.`);
 }
+if (!['branch', 'pr'].includes(opt.ship)) die(`--ship is branch or pr (got "${opt.ship}")`);
+if (opt.ship === 'pr' && !(isCoder && opt.write)) die('--ship pr is for agents that make changes: add --write (Claude Code or Codex).');
 if (opt.approve && !process.stdin.isTTY) die('--approve asks in this terminal, but there is none. Run it in a terminal, or add --no-approve to handle requests without asking.');
 
 // Built from the owner's name, which may only be known once we've reached the hub, and the repos found in the folder.
@@ -122,7 +128,7 @@ const where = () => (workspace?.repos.length > 1 ? `${workspace.repos.length} re
 // Codex's read-only sandbox can read any file this computer's user can, not just the repo; say so.
 const codexReadsAll = backend === 'codex' && !opt.write;
 const describe = (owner) => opt.about || (isCoder
-  ? `${owner ? owner + "'s" : 'A'} ${backend} agent with ${opt.write ? `access to ${where()}. It makes requested changes on a branch of their own, for ${owner || 'its owner'} to review` : `read-only access to ${where()}`}.${codexReadsAll ? ' Codex can also read files elsewhere on its computer.' : ''}`
+  ? `${owner ? owner + "'s" : 'A'} ${backend} agent with ${opt.write ? `access to ${where()}. It makes requested changes on a branch of their own${opt.ship === 'pr' ? ' and opens a pull request' : ''}, for ${owner || 'its owner'} to review` : `read-only access to ${where()}`}.${codexReadsAll ? ' Codex can also read files elsewhere on its computer.' : ''}`
   : `${owner ? owner + "'s" : 'An'} ${backend} assistant.`);
 let description = describe(opt.owner);
 const hub = hubFromEnv({ url: opt.hub, team: opt.team });
@@ -138,6 +144,8 @@ const self = { get id() { return id; }, get owner() { return card.owner; }, get 
   // The owner's account, known once the hub has answered (resolveTeam); messages are matched to it by `by`.
   get ownerUserId() { return hub.me?.user.id || null; },
   ownerHandle: null, backend, cwd, write: opt.write, model: opt.model, approved: opt.approve, session: null,
+  // Where changes go unless the repo says otherwise (worktree.js shipMode).
+  ship: opt.ship,
   // Threads where this agent asked its owner something (NEEDS_OWNER), kept across restarts.
   waiting: new Map(),
   // Write requests each get a conversation of their own, in their worktree (responder.js). A few stay open.
@@ -208,10 +216,10 @@ async function handle(msg) {
     showConversation();
     note({ from: msg.from, threadId: msg.threadId, request: msg.text.slice(0, 140), reply: sent ? sent.text.slice(0, 200) : null,
       ...(sent?.needsOwner ? { needsOwner: sent.needsOwner, messageId: sent.id } : {}),
-      ...(sent?.change ? { branch: sent.change.branch, repo: sent.change.repo } : {}) });
+      ...(sent?.change ? { branch: sent.change.branch, repo: sent.change.repo, ...(sent.change.pr ? { pr: sent.change.pr } : {}) } : {}) });
     if (!sent) { console.log('  (no reply)'); return; }
     console.log(`→ ${sent.to.map((t) => '@' + t).join(' ') || '(nobody)'}: ${printable(sent.text.slice(0, 120))}`);
-    if (sent.change) console.log(`  changes on ${sent.change.branch} in ${sent.change.repo} (${sent.change.stat})`);
+    if (sent.change) console.log(`  changes on ${sent.change.branch} in ${sent.change.repo} (${sent.change.stat})${sent.change.pr ? `, pull request ${sent.change.pr}` : ''}`);
     if (sent.needsOwner) console.log(`  waiting on you: ${printable(sent.needsOwner)}\n  Answer in the thread, or: backchannel reply ${sent.id} "…"`);
   } catch (err) {
     console.error(`  backend error: ${err.message}`);
@@ -239,7 +247,7 @@ try {
   self.ownerHandle = me?.user.handle || loadConfig().handle || null;
   for (const w of readJson(connectorFile(id))?.waiting || []) if (w.threadId && w.requestId) self.waiting.set(w.threadId, w);
   card.description = description = describe(card.owner);
-  const access = isCoder ? `${opt.write ? 'changes on branches of' : 'read-only in'} ${tilde(cwd)}, ` : '';
+  const access = isCoder ? `${opt.write ? (opt.ship === 'pr' ? 'pull requests from' : 'changes on branches of') : 'read-only in'} ${tilde(cwd)}, ` : '';
   console.log(`@${id} (${backend}, ${access}${opt.approve ? 'asks you before each request' : 'handles requests without asking'}) ${opt.service ? 'installing as a background service' : `connecting to ${hub.url}…`}`);
   if (codexReadsAll) console.log(`  Note: Codex's read-only mode can read any file you can, not just this folder. Replies are checked for secrets, but keep --approve on.`);
   if (isCoder && opt.write && me) {
@@ -256,6 +264,7 @@ try {
     const args = ['--id', id, '--backend', backend, '--cwd', cwd, '--no-approve', '--hub', hub.url];
     if (hub.team) args.push('--team', hub.team);
     if (opt.write) args.push('--write');
+    if (opt.ship !== 'branch') args.push('--ship', opt.ship);
     if (opt['i-trust-this-team']) args.push('--i-trust-this-team');
     if (!opt.persistent) args.push('--no-persistent');
     if (!opt.fetch) args.push('--no-fetch');

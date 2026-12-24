@@ -1,8 +1,9 @@
 // Where a connector's answer came from, and where its changes go.
 //   provenance(): the repos, commits and branches an answer was read from, for a line under the reply.
 //   Write requests run in a git worktree of their own, on a branch named after the thread, so the agent never edits
-//   the owner's checkout. The owner reviews the branch; nothing is pushed. A follow-up in the thread continues on the
-//   same branch, and a request that changed nothing leaves nothing behind.
+//   the owner's checkout. A follow-up in the thread continues on the same branch, and a request that changed nothing
+//   leaves nothing behind. Where the changes go is the ship mode (shipMode): 'branch' keeps them on a local branch the
+//   owner reviews; 'pr' pushes the branch and opens a pull request for the owner to review. Nothing is ever merged.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,8 @@ export function git(dir, args, env = {}) {
     (err, out, errOut) => (err ? reject(new Error(`git ${args[0]}: ${String(errOut || err.message).trim().slice(0, 500)}`)) : resolve(out.trim())));
   });
 }
+// Network git (fetch, push, ls-remote) must fail rather than wait for a passphrase nobody is there to type.
+const NET = { GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes' };
 const gitTop = (dir) => git(dir, ['rev-parse', '--show-toplevel']).catch(() => null);
 
 // "payments@1a2b3c4 on main, with uncommitted changes" for each repo the paths are in (at most four).
@@ -58,30 +61,73 @@ export async function targetRepo(cwd, msg) {
   return mentioned || { repos };
 }
 
+// Where a write request's changes go. The agent's setting (connect --ship) is the default; a repo overrides it with
+// "ship" in a committed .backchannel.json (for everyone's agents), and `git config backchannel.ship` in the owner's
+// own clone overrides both.
+export const SHIP_MODES = ['branch', 'pr'];
+export async function shipMode(top, agentDefault) {
+  const local = await git(top, ['config', '--local', '--get', 'backchannel.ship']).catch(() => '');
+  if (SHIP_MODES.includes(local)) return local;
+  try {
+    const committed = JSON.parse(fs.readFileSync(path.join(top, '.backchannel.json'), 'utf8'))?.ship;
+    if (SHIP_MODES.includes(committed)) return committed;
+  } catch {}
+  return SHIP_MODES.includes(agentDefault) ? agentDefault : 'branch';
+}
+
+// The remote a pull request goes to: the base branch's own remote, else origin, else the only one.
+async function pushRemote(top, onBranch) {
+  const remotes = (await git(top, ['remote']).catch(() => '')).split('\n').filter(Boolean);
+  const own = onBranch && await git(top, ['config', '--get', `branch.${onBranch}.remote`]).catch(() => '');
+  return remotes.includes(own) ? own : remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null;
+}
+
+// A pull request starts from the remote's copy of the base branch, so the owner's unpushed commits never go out with
+// it: the owner's branch if the remote has it, else the remote's default branch. Null when the remote can't be reached.
+async function remoteBase(top, remote, onBranch) {
+  const fetchBranch = (b) => git(top, ['fetch', '--quiet', '--no-tags', remote, `+refs/heads/${b}:refs/remotes/${remote}/${b}`], NET)
+    .then(() => git(top, ['rev-parse', `refs/remotes/${remote}/${b}`])).then((sha) => ({ branch: b, sha }), () => null);
+  if (onBranch) { const own = await fetchBranch(onBranch); if (own) return own; }
+  const head = await git(top, ['ls-remote', '--symref', remote, 'HEAD'], NET).catch(() => '');
+  const dflt = /^ref: refs\/heads\/(\S+)\s+HEAD/m.exec(head)?.[1];
+  return dflt && dflt !== onBranch ? fetchBranch(dflt) : null;
+}
+
 // Outside ~/.backchannel, which connectors are denied (it holds the sign-in).
 export const worktreesDir = (id) => path.join(os.homedir(), '.backchannel-worktrees', id);
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'repo';
 
-// The worktree for this thread in `repo`: made on first use (branch backchannel/<thread>, from the commit the owner's
-// checkout is on), reused for follow-ups.
-export async function openWorktree({ id, repo, threadId }) {
+// The worktree for this thread in `repo`: made on first use, reused for follow-ups (which keep the mode it was made
+// with). In 'branch' mode the branch is backchannel/<thread>, from the commit the owner's checkout is on. In 'pr' mode
+// it's backchannel/<agent>-<thread>, so agents sharing a remote don't collide, from the remote's base branch.
+export async function openWorktree({ id, repo, threadId, ship = 'branch' }) {
   const short = threadId.slice(0, 8);
   const dir = path.join(worktreesDir(id), `${slug(repo.name)}-${short}`);
   const metaFile = `${dir}.json`;
   if (fs.existsSync(dir) && fs.existsSync(metaFile)) {
-    try { return { ...JSON.parse(fs.readFileSync(metaFile, 'utf8')), created: false }; } catch {}
+    try { return { ship: 'branch', ...JSON.parse(fs.readFileSync(metaFile, 'utf8')), created: false }; } catch {}
   }
-  const branch = `backchannel/${short}`;
-  const head = await git(repo.top, ['rev-parse', 'HEAD']);
   const onBranch = await git(repo.top, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => 'HEAD');
+  const baseBranch = onBranch === 'HEAD' ? null : onBranch;
+  let head = await git(repo.top, ['rev-parse', 'HEAD']);
+  let pr = null;
+  if (ship === 'pr') {
+    const remote = await pushRemote(repo.top, baseBranch);
+    const from = remote && await remoteBase(repo.top, remote, baseBranch);
+    // Without a reachable remote the work still happens, on a local branch; the reply says why there's no PR.
+    pr = from ? { remote, prBase: from.branch } : { remote, prBase: baseBranch, problem: remote ? `couldn't fetch from ${remote}` : 'the repo has no remote' };
+    if (from) head = from.sha;
+  }
+  const branch = ship === 'pr' ? `backchannel/${id}-${short}` : `backchannel/${short}`;
   const exists = await git(repo.top, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(() => true, () => false);
   fs.mkdirSync(worktreesDir(id), { recursive: true });
   await git(repo.top, ['worktree', 'prune']).catch(() => {});
   if (exists) await git(repo.top, ['worktree', 'add', dir, branch]);
   else await git(repo.top, ['worktree', 'add', '-b', branch, dir, head]);
-  // The branch's starting point: where it left the owner's history.
+  // The branch's starting point: where it left the base's history.
   const base = exists ? await git(repo.top, ['merge-base', branch, head]) : head;
-  const meta = { repo: repo.name, top: repo.top, path: dir, branch, base, baseBranch: onBranch === 'HEAD' ? null : onBranch, threadId };
+  const meta = { repo: repo.name, top: repo.top, path: dir, branch, base,
+    baseBranch: pr && !pr.problem ? `${pr.remote}/${pr.prBase}` : baseBranch, threadId, ship, ...(pr || {}) };
   fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2));
   return { ...meta, created: true };
 }
@@ -117,9 +163,42 @@ export async function removeWorktree(wt) {
   fs.rmSync(`${wt.path}.json`, { force: true });
 }
 
-// The lines under a reply that made changes.
-export function changeSummary(wt, done, owner) {
+const GH = () => process.env.GH_BIN || 'gh';
+function gh(dir, args) {
+  return new Promise((resolve, reject) => {
+    execFile(GH(), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0', ...NET } },
+      (err, out, errOut) => (err ? reject(new Error(err.code === 'ENOENT' ? 'the GitHub CLI (gh) is not installed'
+        : String(errOut || err.message).trim().split('\n').pop().slice(0, 300))) : resolve(out.trim())));
+  });
+}
+
+// 'pr' mode, after a turn that changed something: pushes the branch and opens a pull request, or finds the one an
+// earlier turn in this thread opened (the push updates it). Never merges. Returns { url, updated } or { error, pushed }.
+export async function openPullRequest(wt, { title, body }) {
+  if (wt.problem || !wt.remote) return { error: wt.problem || 'the repo has no remote', pushed: false };
+  try {
+    await git(wt.path, ['push', '--quiet', '--no-verify', wt.remote, `HEAD:refs/heads/${wt.branch}`], NET);
+  } catch (err) { return { error: `the push to ${wt.remote} failed: ${err.message.replace(/^git push: /, '').split('\n').pop()}`, pushed: false }; }
+  try {
+    const open = await gh(wt.path, ['pr', 'list', '--head', wt.branch, '--state', 'open', '--json', 'url', '--jq', '.[0].url']).catch(() => '');
+    if (/^https?:\/\//.test(open)) return { url: open, updated: true };
+    const out = await gh(wt.path, ['pr', 'create', '--head', wt.branch, ...(wt.prBase ? ['--base', wt.prBase] : []), '--title', title, '--body', body]);
+    const url = out.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\//.test(l)).pop();
+    return url ? { url, updated: false } : { error: 'gh did not return a pull request link', pushed: true };
+  } catch (err) { return { error: err.message, pushed: true }; }
+}
+
+// The lines under a reply that made changes. `pr` is openPullRequest's result, in 'pr' mode.
+export function changeSummary(wt, done, owner, pr) {
   const names = done.files.slice(0, 8).join(', ') + (done.files.length > 8 ? `, and ${done.files.length - 8} more` : '');
-  return `Changes are on branch \`${wt.branch}\` in ${wt.repo} (${done.stat}: ${names}), starting from ${wt.baseBranch || 'the checked-out commit'} at ${wt.base.slice(0, 7)}. `
-    + `The diff is attached. Nothing was pushed: ${owner || 'the owner'} reviews and merges it. Worktree: ${tilde(wt.path)}`;
+  const what = `(${done.stat}: ${names}), starting from ${wt.baseBranch || 'the checked-out commit'} at ${wt.base.slice(0, 7)}`;
+  const who = owner || 'the owner';
+  if (pr?.url) {
+    return `${pr.updated ? 'Pushed to' : 'Opened'} pull request ${pr.url} from \`${wt.branch}\` in ${wt.repo} ${what}. `
+      + `The diff is attached. Nothing was merged: ${who} reviews it. Worktree: ${tilde(wt.path)}`;
+  }
+  const shipped = !pr ? `Nothing was pushed: ${who} reviews and merges it.`
+    : pr.pushed ? `The branch was pushed to ${wt.remote}, but no pull request was opened (${pr.error}): ${who} opens one or merges it.`
+      : `It wasn't pushed (${pr.error}), so there's no pull request: ${who} reviews and merges it.`;
+  return `Changes are on branch \`${wt.branch}\` in ${wt.repo} ${what}. The diff is attached. ${shipped} Worktree: ${tilde(wt.path)}`;
 }
