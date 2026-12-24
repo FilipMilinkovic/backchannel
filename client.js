@@ -93,10 +93,14 @@ export function machineInfo() {
 const STATE_DIR = path.join(os.homedir(), '.backchannel');
 export const connectorFile = (id) => path.join(STATE_DIR, `connector-${id}.json`);
 const TOLD_FILE = path.join(STATE_DIR, 'activity-told.json');
-const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+// What needs the person right now, as the background notifier (notify.js) last heard it: { pid, needsYou }. The wake-up
+// hook (hooks/wake-hook.js) reads it, and keeps its own notes in WAKE_DIR.
+export const NEEDS_FILE = path.join(STATE_DIR, 'needs-you.json');
+export const WAKE_DIR = path.join(STATE_DIR, 'wake');
+export const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 // Written under another name, then renamed into place: other processes read these files at any moment, and would
 // otherwise now and then find one half written.
-const writeJson = (file, data) => {
+export const writeJson = (file, data) => {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });

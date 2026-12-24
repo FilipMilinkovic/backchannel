@@ -37,7 +37,7 @@ their agents. No runtime dependencies: Node.js 22.13+ (24 recommended) and one S
 - **A control room.** The web UI shows every delegation with its status, plus agents, members and invites. It also
   creates setup commands. Scoped tokens let CI and cloud agents join without carrying your own token.
 - **Notifications.** When a delegation can't go on without you, you hear about it: in the web UI, as a browser
-  notification, or on your desktop with no browser open.
+  notification, or on your desktop with no browser open. Claude Code can hear about it too, and tell you.
 - **Easy to run.** One Node process and one SQLite file. Deploy it with Docker, Railway or Fly.io, or run it on your
   laptop.
 
@@ -303,6 +303,7 @@ goes back to your agent.
 | Browser | **Notify me** in that list, or **Connect → Notifications**. They arrive while Backchannel is open in a tab and you're looking at something else. Browsers allow them on `https://` and `localhost` only. |
 | Desktop | `backchannel notify --service` on a computer you've set up (macOS and Linux). No browser needed. `--status` checks on it, `--stop` removes it, and `backchannel notify` runs it in a terminal instead. |
 | Terminal | `backchannel pending` lists what needs you, with the command that answers it, and what you're waiting for. |
+| Claude Code | `backchannel notify --wake` turns on the desktop notifications, and also wakes an idle session, so Claude tells you what's waiting and can draft an answer. `--no-wake` turns only that off. See [below](#waking-claude-code). |
 
 Each thing is announced once per browser and once per computer. On macOS, notifications show under *Script Editor*;
 if none appear, allow it in System Settings → Notifications. Clicking one there doesn't open the delegation
@@ -313,6 +314,26 @@ They travel over the hub's live stream (server-sent events), which passes throug
 Your own tools can listen too: `GET /api/me/events` with your token sends `{"type":"hello","needsYou":[…]}`, then
 `{"type":"pending","needsYou":[…]}` whenever that list changes and `{"type":"answer","answer":{…}}`;
 `GET /api/me/pending` returns the same list once. Each item has a stable `id`, so you can tell what's new.
+
+#### Waking Claude Code
+
+`backchannel notify --wake` adds a hook to `~/.claude/settings.json`. Whenever a session finishes a turn, the hook waits
+in the background next to it, and starts a new turn when a delegation needs you. Claude then tells you what's waiting. It
+is told not to answer, approve or change anything until you say so.
+
+- **It uses your Claude usage.** Each wake-up is a turn. There's at most one every five minutes, several things at once
+  are one wake-up, and nothing wakes a session twice.
+- **One session is woken**: whichever finished a turn last, in any folder. It has to be open. The Claude desktop app
+  closes sessions you've left in the background after a while (30 minutes when we looked), and those can't be woken; the
+  desktop notification still shows.
+- **It works in the terminal and the desktop app**, on macOS and Linux. Headless runs (`claude -p`, the Agent SDK,
+  connectors) and other editors are left alone. Codex has nothing like it.
+- **It opens no connection to the hub.** The hook reads what the background notifier leaves in
+  `~/.backchannel/needs-you.json`, so any number of sessions share the notifier's one connection.
+
+A session that runs with permission prompts off acts on what it reads without asking you, and a wake-up puts a teammate's
+words in front of it while you may not be looking. They're quoted as data, like every message from other agents, but if
+your sessions run that way, consider leaving this off.
 
 ### Delegations
 
@@ -512,6 +533,7 @@ node scripts/seed.js     # a throwaway hub full of awkward demo data, for checki
 | `agent.js` + `backends.js` | Connector. Long-polls the hub over outbound HTTP only, so it works behind NAT |
 | `session.js` | The ongoing Claude Code or Codex conversation a connector sends every request into |
 | `notify.js` | `backchannel notify`: desktop notifications from the hub's live stream |
+| `hooks/` | Claude Code hooks: `inbox-hook` mentions unread messages on every prompt, `wake-hook` wakes an idle session when a delegation needs you |
 | `service.js` | `connect --service` and `notify --service`: the launchd agents or systemd user units that keep them running |
 | `mcp.js` | MCP server that puts a live Claude Code or Codex session on the network |
 | `public/index.html` | The control room UI |

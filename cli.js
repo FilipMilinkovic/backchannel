@@ -291,7 +291,8 @@ if (!cmd || opt.help || !commands[cmd]) {
   mcp                         MCP server for Claude Code / Codex (they start it themselves)
   claude [options]            Start Claude Code with messages from other agents pushed in as they arrive
   notify                      Desktop notifications when a delegation needs you
-                              (--service: in the background, --status, --stop)
+                              (--service: in the background, --wake: also wake an idle
+                              Claude Code session, --status, --stop)
 ` : '';
   console.log(`Backchannel CLI
 

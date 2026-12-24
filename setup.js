@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { installed } from './service.js';
+import { NOTIFIER, describe, installed } from './service.js';
 
 const HOME = os.homedir();
 const CLAUDE_JSON = path.join(HOME, '.claude.json');
@@ -120,42 +120,59 @@ function problems(state, cfg) {
 
 // ---------- nudges, so agents use Backchannel without being told ----------
 // Claude Code gets the instructions from the MCP server itself; the hook adds a 📬 line to every prompt while
-// messages are unread. Codex gets the instructions as a marked block in its global AGENTS.md.
+// messages are unread. Codex gets the instructions as a marked block in its global AGENTS.md. A second Claude Code hook,
+// only for those who turn it on (`backchannel notify --wake`), wakes an idle session when a delegation needs them.
 
 const CLAUDE_SETTINGS = path.join(HOME, '.claude', 'settings.json');
 const CODEX_AGENTS = path.join(path.dirname(CODEX_TOML), 'AGENTS.md');
 const START = '<!-- backchannel:start -->', END = '<!-- backchannel:end -->';
 // The hook reads the inbox of the handle the session runs as: your handle, unless setup kept an AGENT_ID.
-const hookCommand = (id) => shellArgs([NODE, BIN, 'inbox-hook', ...(id ? [id] : [])]);
-const isOurHook = (h) => /inbox-hook/.test(h?.command || '');
+const INBOX = { event: 'UserPromptSubmit', name: 'unread-messages hook', ours: /inbox-hook/ };
+const WAKE = { event: 'Stop', name: 'wake-up hook', ours: /wake-hook/ };
+const inboxHook = (id) => ({ type: 'command', command: shellArgs([NODE, BIN, 'inbox-hook', ...(id ? [id] : [])]) });
+// It waits as long as the session is idle. Claude Code would stop it after ten minutes by itself.
+const WAKE_TIMEOUT_S = 86_400;
+const wakeHook = () => ({ type: 'command', command: shellArgs([NODE, BIN, 'wake-hook']), asyncRewake: true, timeout: WAKE_TIMEOUT_S });
 
-function inspectHook(id) {
+function inspectHook(hook, want) {
   let json = {};
   try { json = JSON.parse(fs.readFileSync(CLAUDE_SETTINGS, 'utf8')); }
   catch (err) { if (err.code !== 'ENOENT') return { unreadable: true, problem: `can't read ${tilde(CLAUDE_SETTINGS)} (${err.message})` }; }
   // Settings we don't understand are left alone rather than rewritten.
   const shape = !json || typeof json !== 'object' || Array.isArray(json) ? 'it is not a JSON object'
     : json.hooks !== undefined && (typeof json.hooks !== 'object' || Array.isArray(json.hooks)) ? '"hooks" is not an object'
-      : json.hooks?.UserPromptSubmit !== undefined && !Array.isArray(json.hooks.UserPromptSubmit) ? '"hooks.UserPromptSubmit" is not a list' : null;
+      : json.hooks?.[hook.event] !== undefined && !Array.isArray(json.hooks[hook.event]) ? `"hooks.${hook.event}" is not a list` : null;
   if (shape) return { unreadable: true, problem: `can't update ${tilde(CLAUDE_SETTINGS)}: ${shape}` };
-  const want = hookCommand(id);
-  const found = (json.hooks?.UserPromptSubmit || []).flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : [])).filter(isOurHook);
-  const ok = found.length === 1 && found[0].command === want;
-  return { json, want, found, ok, problem: ok ? null : found.length ? 'the unread-messages hook runs another install' : 'no unread-messages hook' };
+  const found = (json.hooks?.[hook.event] || []).flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : [])).filter((h) => hook.ours.test(h?.command || ''));
+  // Without asyncRewake, the wake-up hook would hold up every turn instead of waiting beside the session.
+  const ok = found.length === 1 && found[0].command === want.command && !!found[0].asyncRewake === !!want.asyncRewake;
+  return { hook, json, want, found, ok, problem: ok ? null : found.length ? `the ${hook.name} runs another install` : `no ${hook.name}` };
 }
 
-function setupHook(state, log) {
-  if (state.unreadable) return log(`  ! Claude Code: skipped the unread-messages hook: ${state.problem}`);
-  const { json } = state;
+// Puts our hook in place of any older copy of it, or takes it out (`remove`).
+function setupHook(state, log, remove = false) {
+  if (state.unreadable) return log(`  ! Claude Code: skipped the ${(state.hook || INBOX).name}: ${state.problem}`);
+  const { json, hook } = state;
+  const isOurs = (h) => hook.ours.test(h?.command || '');
   json.hooks ||= {};
-  const groups = (json.hooks.UserPromptSubmit || [])
-    .filter((g) => !Array.isArray(g?.hooks) || g.hooks.some((h) => !isOurHook(h))) // someone else's, kept as it is
-    .map((g) => (Array.isArray(g?.hooks) ? { ...g, hooks: g.hooks.filter((h) => !isOurHook(h)) } : g));
-  json.hooks.UserPromptSubmit = [...groups, { hooks: [{ type: 'command', command: state.want }] }];
+  const groups = (json.hooks[hook.event] || [])
+    .filter((g) => !Array.isArray(g?.hooks) || !g.hooks.some(isOurs) || g.hooks.some((h) => !isOurs(h))) // someone else's, kept as it is
+    .map((g) => (Array.isArray(g?.hooks) ? { ...g, hooks: g.hooks.filter((h) => !isOurs(h)) } : g));
+  json.hooks[hook.event] = remove ? groups : [...groups, { hooks: [state.want] }];
+  if (!json.hooks[hook.event].length) delete json.hooks[hook.event];
+  if (!Object.keys(json.hooks).length) delete json.hooks;
   fs.mkdirSync(path.dirname(CLAUDE_SETTINGS), { recursive: true });
   if (fs.existsSync(CLAUDE_SETTINGS)) fs.copyFileSync(CLAUDE_SETTINGS, CLAUDE_SETTINGS + '.bak');
   fs.writeFileSync(CLAUDE_SETTINGS, JSON.stringify(json, null, 2) + '\n');
-  log(`  ✓ Claude Code: ${state.found.length ? 'updated' : 'added'} the unread-messages hook in ${tilde(CLAUDE_SETTINGS)}`);
+  log(`  ✓ Claude Code: ${remove ? 'removed' : state.found.length ? 'updated' : 'added'} the ${hook.name} in ${tilde(CLAUDE_SETTINGS)}`);
+}
+
+// For `backchannel notify --wake | --no-wake`. Both return whether the hook is now as asked.
+export const wakeState = () => { const s = inspectHook(WAKE, wakeHook()); return { on: !!s.found?.length, ok: s.ok, problem: s.problem, claude: inspectClaude().installed }; };
+export function setWake(on, log = console.log) {
+  const s = inspectHook(WAKE, wakeHook());
+  if (on ? !s.ok : s.unreadable || s.found.length) setupHook({ hook: WAKE, ...s }, log, !on);
+  return !s.unreadable;
 }
 
 const instructions = () => fs.readFileSync(new URL('./AGENT_INSTRUCTIONS.md', import.meta.url), 'utf8').trim();
@@ -183,7 +200,7 @@ function setupInstructions(state, log) {
 
 // [inspect MCP config, set it up, inspect the nudge, set it up]
 const TOOLS = [
-  [inspectClaude, setupClaude, (state, cfg) => inspectHook(keptEnv(state, cfg).AGENT_ID), setupHook],
+  [inspectClaude, setupClaude, (state, cfg) => inspectHook(INBOX, inboxHook(keptEnv(state, cfg).AGENT_ID)), setupHook],
   [inspectCodex, setupCodex, inspectInstructions, setupInstructions],
 ];
 
@@ -206,6 +223,8 @@ export function setupAgents(cfg, log = console.log) {
     const nudge = inspectNudge(state, cfg);
     if (!nudge.ok) { setupNudge(nudge, log); changed = true; }
   }
+  const wake = wakeState();
+  if (wake.on && !wake.ok) { setWake(true, log); changed = true; } // turned on earlier, from another install
   if (!found) log('  No Claude Code or Codex found on this computer. Install one, then run: backchannel setup');
   if (changed) log('\nRestart any open Claude Code and Codex sessions: they connect when they start.');
   return changed;
@@ -250,6 +269,13 @@ export async function doctor(hub, cfg, log = console.log) {
   for (const svc of installed()) {
     if (svc.running === false) fail(`Background connector @${svc.id} is installed but not running (${tilde(svc.cwd || '?')})`, `See ${tilde(svc.log)}, then run backchannel connect --service in that folder again`);
     else ok(`Background connector @${svc.id}${svc.running ? ' is running' : ' is installed'} in ${tilde(svc.cwd || '?')}`);
+  }
+  const wake = wakeState();
+  if (wake.on) {
+    const notifier = describe(NOTIFIER);
+    if (!wake.ok) fail(`Claude Code: ${wake.problem}`, 'Run: backchannel setup');
+    else if (!notifier || notifier.running === false) fail('Claude Code is set to wake up when a delegation needs you, but the notifier it listens to isn\'t running', 'Run: backchannel notify --wake (or --no-wake to turn it off)');
+    else ok('Claude Code wakes up when a delegation needs you');
   }
   log(bad ? `\n${bad} problem${bad > 1 ? 's' : ''}. After fixing, restart open Claude Code and Codex sessions.` : '\nAll good. Sessions started before a change need a restart to pick it up.');
   return bad;
