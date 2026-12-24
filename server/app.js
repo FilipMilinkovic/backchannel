@@ -51,7 +51,8 @@ export function createApp({ config, repo, log, reporter, version, root }) {
   };
   let publicUrl = config.publicUrl;
   let draining = false;
-  const api = createApi({ repo, rt, config, publicUrl: () => publicUrl, limits });
+  const api = createApi({ repo, rt, config, publicUrl: () => publicUrl, limits,
+    onError: (err) => reporter.error(err, { message: 'notifications failed' }) });
   const csp = cspFor(publicDir);
   const hsts = config.publicUrl?.startsWith('https://');
 
@@ -203,7 +204,10 @@ export function createApp({ config, repo, log, reporter, version, root }) {
     try { fn(); } catch (err) { reporter.error(err, { message: `background job failed: ${name}` }); }
   }, ms);
   const timers = [
-    every(10_000, 'agent presence', () => { for (const teamId of new Set([...rt.sseClients].map((c) => c.teamId))) api.broadcastAgents(teamId); }),
+    every(10_000, 'agent presence', () => {
+      for (const teamId of new Set([...rt.sseClients].map((c) => c.teamId).filter(Boolean))) api.broadcastAgents(teamId);
+      api.pendingChanged(); // an agent that stopped says nothing: notice what it left unread
+    }),
     every(20_000, 'stream keepalive', () => { for (const c of rt.sseClients) rt.write(c, ': ping\n\n'); }),
     every(30_000, 'stream revalidation', () => api.revalidateStreams()),
     every(Math.min(10_000, config.inboxLeaseSeconds * 250), 'inbox leases', () => api.expireLeases(log)),

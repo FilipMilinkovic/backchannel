@@ -10,6 +10,12 @@ changed. A hub refuses a database newer than itself, so take a backup before upg
   a pull request for the owner to review; Backchannel never merges. A repo sets its own with `"ship"` in a committed
   `.backchannel.json`, and an owner overrides that in their clone with `git config backchannel.ship`. Pull-request
   branches start from the remote's base branch and are named `backchannel/<handle>-<thread>`.
+- **Notifications when a delegation needs you**: an agent of yours asks for approval, only you can answer, or a request
+  sits unread because your agent isn't running. The web UI lists them under **Needs you**, for all your teams, and can
+  show browser notifications. `backchannel notify --service` shows them on the desktop (macOS and Linux) with no browser
+  open, and `backchannel pending` lists them in the terminal. You also hear when something you delegated in person is
+  answered. The hub has to be updated first; new: `GET /api/me/pending` and the live stream `GET /api/me/events`.
+- Answering in person a request sent to your agent now settles it: the agent no longer shows as owing an answer.
 
 ## 0.9.0 (2026-11-24, schema v7, unchanged)
 
