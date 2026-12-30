@@ -146,6 +146,9 @@ test('in a folder of several repos, a write request needs to say which repo, by 
   assert.ok(fs.existsSync(path.join(home, '.backchannel-worktrees', 'maya-claude', `alpha-${viaField.threadId.slice(0, 8)}`, 'docs', 'y.md')));
 });
 
+// A connector posts its answer just before it reports that it's done, and the delegation shows as working until then.
+const settled = (summary, id) => until(async () => { const s = await summary(id); return s.status !== 'working' && s; });
+
 test('an agent that needs its owner waits on them, and the owner\'s answer brings it back to finish, even after a restart', async (t) => {
   const h = await startHub(t);
   const maya = await h.bootstrap('maya');
@@ -161,7 +164,7 @@ test('an agent that needs its owner waits on them, and the owner\'s answer bring
   assert.equal(question.needsOwner, 'Which environment should I use, QC or prod?');
   assert.equal((await h.ok(`${prefix(maya)}/threads/${question.threadId}`, maya.token))[0].id, question.inReplyTo); // answers Steve's request
   assert.match(question.text, /I checked the config\.\n\n\(Read from payments@[0-9a-f]+ on main\.\)\n\n⏳ Waiting on maya for: Which environment should I use, QC or prod\?$/);
-  const waiting = await summary(question.threadId);
+  const waiting = await settled(summary, question.threadId);
   assert.equal(waiting.status, 'owner');
   assert.deepEqual(waiting.waitingOn, ['maya-claude']);
   assert.equal(waiting.active, true);
@@ -185,7 +188,7 @@ test('an agent that needs its owner waits on them, and the owner\'s answer bring
   assert.match(done.text, /^@maya thanks\.\nFinished it with the owner's answer for @steve\./);
   assert.equal(done.inReplyTo, question.inReplyTo); // to Steve's request, not to the owner's answer
   assert.deepEqual(done.to, ['steve'], 'reaches the asker even though it starts with @maya');
-  assert.equal((await summary(question.threadId)).status, 'answered');
+  assert.equal((await settled(summary, question.threadId)).status, 'answered');
   // The connector notes it just after posting.
   await until(() => JSON.parse(fs.readFileSync(path.join(home, '.backchannel', 'connector-maya-claude.json'), 'utf8')).waiting.length === 0);
 });
@@ -320,7 +323,7 @@ test('a request for the owner in person reaches them without a model run, and an
   assert.equal(passed.needsOwner, 'Please approve payments#12 at 1a2b3c4.');
   assert.deepEqual(passed.to, ['steve']);
   assert.match(passed.text, /^Passed to maya: this request is for them in person/);
-  assert.equal((await summary(passed.threadId)).status, 'owner');
+  assert.equal((await settled(summary, passed.threadId)).status, 'owner');
   const note = await until(() => { const n = JSON.parse(fs.readFileSync(path.join(home, '.backchannel', 'connector-maya-claude.json'), 'utf8')); return n.waiting?.length && n; });
   assert.equal(note.waiting[0].requestId, passed.inReplyTo);
 
