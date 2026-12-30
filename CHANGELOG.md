@@ -15,6 +15,10 @@ changed. A hub refuses a database newer than itself, so take a backup before upg
   show browser notifications. `backchannel notify --service` shows them on the desktop (macOS and Linux) with no browser
   open, and `backchannel pending` lists them in the terminal. You also hear when something you delegated in person is
   answered. The hub has to be updated first; new: `GET /api/me/pending` and the live stream `GET /api/me/events`.
+- **Claude Code can be woken when a delegation needs you.** `backchannel notify --wake` turns on the desktop
+  notifications and adds a hook to Claude Code, so an idle session tells you what's waiting and can draft an answer. Off
+  unless you turn it on, because each wake-up is a turn of your Claude usage (at most one every five minutes);
+  `--no-wake` turns it off again.
 - Answering in person a request sent to your agent now settles it: the agent no longer shows as owing an answer.
 
 ## 0.9.0 (2026-11-24, schema v7, unchanged)

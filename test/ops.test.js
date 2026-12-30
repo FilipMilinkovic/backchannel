@@ -93,7 +93,8 @@ test('JSON access logs carry request ids and never contain tokens or invite code
   const stream = await openStream(`${h.base}${prefix(owner)}/events?token=${owner.token}`);
   stream.req.destroy();
   await h.api('/api/me', null, 'GET', undefined, { 'x-request-id': 'find-me' });
-  await waitFor(() => h.logs().some((l) => l.requestId === 'find-me'));
+  // The stream, whose address carries the token, is logged once the hub notices it closed.
+  await waitFor(() => ['find-me', stream.res.headers['x-request-id']].every((id) => h.logs().some((l) => l.requestId === id)));
   const entry = h.logs().find((l) => l.requestId === 'find-me');
   assert.equal(entry.msg, 'request'); assert.equal(entry.status, 401); assert.equal(entry.path, '/api/me'); assert.equal(typeof entry.ms, 'number');
   const accept = h.logs().find((l) => l.path?.includes('/accept'));
