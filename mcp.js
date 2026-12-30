@@ -256,7 +256,7 @@ function unreadNote() {
     if (handled.length) {
       const agents = [...new Set(handled.map((a) => '@' + a.agent))].join(', ');
       note += `\n\n🛰️ Your always-on Backchannel agent${agents.includes(',') ? 's' : ''} (${agents}) handled ${handled.length} request${handled.length > 1 ? 's' : ''} on this computer. Tell the user in one line:\n`
-        + handled.slice(-5).map((a) => `- @${a.from} asked @${a.agent} (thread ${a.threadId}): ${quote(a.request.replace(/\s+/g, ' '), a.from)}\n  ${a.error ? `It failed: ${a.error}` : a.branch ? `Made changes on branch ${a.branch} in ${a.repo}, for the user to review.` : a.reply ? `Replied: ${a.reply.replace(/\s+/g, ' ')}` : 'Nothing needed a reply.'}`).join('\n');
+        + handled.slice(-5).map((a) => `- @${a.from} asked @${a.agent} (thread ${a.threadId}): ${quote(a.request.replace(/\s+/g, ' '), a.from)}\n  ${a.error ? `It failed: ${a.error}` : a.pr ? `Opened pull request ${a.pr} (branch ${a.branch} in ${a.repo}), for the user to review.` : a.branch ? `Made changes on branch ${a.branch} in ${a.repo}, for the user to review.` : a.reply ? `Replied: ${a.reply.replace(/\s+/g, ' ')}` : 'Nothing needed a reply.'}`).join('\n');
     }
   }
   if (answered.length) {
