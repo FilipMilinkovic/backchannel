@@ -26,16 +26,16 @@ function computer(t, home = tempDir(t, 'bc-wake-')) {
     // Makes every wake-up so far look `ms` older.
     age(ms) { for (const n of fs.readdirSync(wake).filter((x) => x.startsWith('told-'))) { const at = new Date(Date.now() - ms); fs.utimesSync(path.join(wake, n), at, at); } },
     // What Claude Code does when a session finishes a turn. Resolves `done` to { code, text } once the hook exits.
-    stop(session, by, env = {}) {
+    stop(by, env = {}) {
       const child = spawn(process.execPath, [BIN, 'wake-hook'], { stdio: ['pipe', 'ignore', 'pipe'],
-        env: { ...process.env, HOME: home, CLAUDE_PID: String(by.pid), CLAUDE_CODE_ENTRYPOINT: 'cli', BACKCHANNEL_WAKE_SPEEDUP: String(SPEEDUP), ...env } });
+        env: { ...process.env, HOME: home, CLAUDE_PID: String(by.pid), CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_JOB_DIR: '', BACKCHANNEL_WAKE_SPEEDUP: String(SPEEDUP), ...env } });
       t.after(() => child.kill('SIGKILL'));
       let text = '';
       child.stderr.on('data', (d) => { text += d; });
       child.stdin.on('error', () => {}); // it may leave without reading
-      child.stdin.end(JSON.stringify({ session_id: session, hook_event_name: 'Stop' }));
+      child.stdin.end(JSON.stringify({ session_id: 's', hook_event_name: 'Stop' }));
       return { child, waiting: () => child.exitCode === null, done: once(child, 'close').then(([code]) => ({ code, text })),
-        ready: () => until(() => { try { return JSON.parse(fs.readFileSync(path.join(wake, `session-${session}.json`), 'utf8')).pid === child.pid; } catch { return false; } }) };
+        ready: () => until(() => { try { return JSON.parse(fs.readFileSync(path.join(wake, 'waiter.json'), 'utf8')).pid === child.pid; } catch { return false; } }) };
     },
   };
 }
@@ -45,7 +45,7 @@ const item = (n, extra = {}) => ({ id: `owner:maya-claude:m_${n}`, reason: 'owne
 
 test('an idle session is woken once for what needs its person, with other people\'s words quoted', async (t) => {
   const c = computer(t), session = claude(t);
-  const w = c.stop('s1', session);
+  const w = c.stop(session);
   await w.ready();
   await delay(300);
   assert.ok(w.waiting(), 'nothing needs anyone yet');
@@ -62,18 +62,21 @@ test('an idle session is woken once for what needs its person, with other people
 
   // Its next turn ends with the same things still waiting: that's no reason to wake it again, nor any other session.
   c.age(3_600_000);
-  const again = c.stop('s1', session), other = c.stop('s2', session);
+  const again = c.stop(session);
   await delay(700);
-  assert.ok(again.waiting() && other.waiting());
+  assert.ok(again.waiting());
+  const other = c.stop(claude(t));
+  await delay(700);
+  assert.ok(other.waiting());
   assert.equal(fs.statSync(path.join(c.home, '.backchannel', 'wake')).mode & 0o077, 0, 'nobody else on this computer reads these');
 });
 
 test('wake-ups are spaced out, and what is settled right away causes none', async (t) => {
   const c = computer(t), session = claude(t);
   c.needs([item(1)]);
-  assert.equal((await c.stop('s1', session).done).code, 2);
+  assert.equal((await c.stop(session).done).code, 2);
 
-  const w = c.stop('s1', session);
+  const w = c.stop(session);
   c.needs([item(1), item(2)]);
   await delay(700);
   assert.ok(w.waiting(), 'too soon after the last one');
@@ -90,47 +93,44 @@ test('wake-ups are spaced out, and what is settled right away causes none', asyn
   assert.ok(!text.includes('Question 1?'));
 });
 
-test('only the session used last is woken, and each session has one waiter', async (t) => {
+test('only the session used last is woken, and it has the only waiter', async (t) => {
   const c = computer(t), one = claude(t), two = claude(t);
-  const older = c.stop('s1', one);
+  const older = c.stop(one);
   await older.ready();
-  const replaced = c.stop('s2', two);
+  const replaced = c.stop(two);
+  assert.deepEqual(await older.done, { code: 0, text: '' }, 'another session finished a turn');
   await replaced.ready();
-  const latest = c.stop('s2', two);
-  assert.equal((await replaced.done).code, 0, 'a newer turn in the same session took over');
+  const latest = c.stop(two);
+  assert.deepEqual(await replaced.done, { code: 0, text: '' }, 'so did this one, again');
   await latest.ready();
-
-  latest.child.kill('SIGSTOP'); // however slow it is, the other one leaves this to it
   c.needs([item(1)]);
-  await delay(700);
-  assert.ok(older.waiting());
-  latest.child.kill('SIGCONT');
   assert.equal((await latest.done).code, 2);
-  assert.ok(older.waiting());
 
-  // Once the session used last is closed, the one before it is next.
+  // The hook leaves with its session, and the next session to finish a turn is the one to wake.
   c.age(3_600_000);
-  const closing = c.stop('s2', two);
+  const closing = c.stop(two);
   await closing.ready();
   two.kill('SIGKILL');
-  assert.equal((await closing.done).code, 0, 'the hook leaves with its session');
-  c.needs([item(2)]);
-  assert.match((await older.done).text, /Question 2\?/);
+  assert.equal((await closing.done).code, 0);
+  assert.deepEqual(fs.readdirSync(c.wake).filter((n) => !n.startsWith('told-')), []);
+  c.needs([item(1), item(2)]);
+  assert.match((await c.stop(one).done).text, /Question 2\?/);
 });
 
-test('nothing waits beside a headless run, or listens to a notifier that is gone', async (t) => {
+test('nothing waits beside a session nobody sits at, or listens to a notifier that is gone', async (t) => {
   const c = computer(t), session = claude(t);
   c.needs([item(1)]);
-  const leaves = async (why, by, env) => { const r = await c.stop('s1', by, env).done; assert.deepEqual(r, { code: 0, text: '' }, why); };
+  const leaves = async (why, by, env) => { const r = await c.stop(by, env).done; assert.deepEqual(r, { code: 0, text: '' }, why); };
   for (const kind of ['sdk-cli', 'sdk-ts', 'sdk-py', '']) await leaves(kind, session, { CLAUDE_CODE_ENTRYPOINT: kind });
   await leaves('a Claude Code too old to say which process it is', session, { CLAUDE_PID: '' });
-  // One started from inside a desktop session goes by the desktop app's name.
+  await leaves('claude --bg, which goes by the terminal\'s name', session, { CLAUDE_JOB_DIR: '/home/maya/.claude/jobs/a8698188' });
+  // A headless run started from inside a desktop session goes by the desktop app's name.
   for (const args of [['-p', 'hi'], ['--print', 'hi'], ['-cp', 'hi'], ['--output-format=json', 'hi']]) await leaves(args[0], claude(t, ...args), { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' });
   assert.ok(!fs.existsSync(c.wake), 'and none of them left a trace');
 
   const gone = spawnSync(process.execPath, ['-e', '']).pid;
   c.needs([item(1)], gone);
-  const w = c.stop('s1', claude(t, '--continue', '--permission-mode', 'plan'), { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' });
+  const w = c.stop(claude(t, '--continue', '--permission-mode', 'plan'), { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' });
   await delay(600);
   assert.ok(w.waiting());
   c.needs([item(1)]);
@@ -165,7 +165,7 @@ test('the background notifier keeps the list the hook reads, and one in a termin
   await until(() => list()?.length === 0);
   assert.equal(fs.statSync(file).mode & 0o077, 0);
 
-  const w = c.stop('s1', claude(t));
+  const w = c.stop(claude(t));
   const asked = await say(steve, '@maya-claude Ship it today?', { from: 'steve-codex', kind: 'for-owner' });
   const { code, text } = await w.done;
   assert.equal(code, 2);

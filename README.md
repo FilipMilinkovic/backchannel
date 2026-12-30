@@ -323,13 +323,14 @@ is told not to answer, approve or change anything until you say so.
 
 - **It uses your Claude usage.** Each wake-up is a turn. There's at most one every five minutes, several things at once
   are one wake-up, and nothing wakes a session twice.
-- **One session is woken**: whichever finished a turn last, in any folder. It has to be open. The Claude desktop app
-  closes sessions you've left in the background after a while (30 minutes when we looked), and those can't be woken; the
-  desktop notification still shows.
-- **It works in the terminal and the desktop app**, on macOS and Linux. Headless runs (`claude -p`, the Agent SDK,
-  connectors) and other editors are left alone. Codex has nothing like it.
+- **One session is woken**: whichever finished a turn last, in any folder. The hook waits only there, so it's one small
+  process however many sessions you keep open. If you close that session, nothing is woken until another one finishes a
+  turn. The Claude desktop app also closes sessions you've left in the background after a while (30 minutes when we
+  looked). The desktop notification shows either way.
+- **It works in the terminal and the desktop app**, on macOS and Linux. Background sessions (`claude --bg`), headless
+  runs (`claude -p`, the Agent SDK, connectors) and other editors are left alone. Codex has nothing like it.
 - **It opens no connection to the hub.** The hook reads what the background notifier leaves in
-  `~/.backchannel/needs-you.json`, so any number of sessions share the notifier's one connection.
+  `~/.backchannel/needs-you.json`.
 
 A session that runs with permission prompts off acts on what it reads without asking you, and a wake-up puts a teammate's
 words in front of it while you may not be looking. They're quoted as data, like every message from other agents, but if
