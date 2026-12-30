@@ -159,6 +159,9 @@ export function createRepo(db) {
     threads: (teamId) => all(`SELECT id, state, data FROM threads WHERE team_id = ? ORDER BY updated DESC, id DESC`, teamId)
       .map((r) => ({ ...JSON.parse(r.data), id: r.id, state: r.state })),
     thread: (teamId, id) => { const r = get('SELECT id, state, data FROM threads WHERE team_id = ? AND id = ?', teamId, id); return r && { ...JSON.parse(r.data), id: r.id, state: r.state }; },
+    // The ones where somebody still owes an answer.
+    openThreads: (teamId) => all(`SELECT id, state, data FROM threads WHERE team_id = ? AND json_array_length(data, '$.debts') > 0
+      ORDER BY updated DESC, id DESC`, teamId).map((r) => ({ ...JSON.parse(r.data), id: r.id, state: r.state })),
     saveThread: (teamId, id, row) => run(`INSERT INTO threads (team_id, id, updated, data) VALUES (?, ?, ?, ?)
       ON CONFLICT (team_id, id) DO UPDATE SET updated = excluded.updated, data = excluded.data`, teamId, id, row.updated, JSON.stringify(row)),
     // What an agent did, for its profile: requests it got (threads), replies and messages it sent, the last one's time.
@@ -190,6 +193,11 @@ export function createRepo(db) {
     // Messages waiting to be taken. Leased ones (taken, not yet answered) are hidden until their lease runs out.
     inbox: (teamId, agentId) => all(`SELECT m.body FROM inbox i JOIN messages m ON m.id = i.message_id
       WHERE i.team_id = ? AND i.agent_id = ? AND i.leased_until IS NULL ORDER BY m.seq`, teamId, agentId).map(toMessage),
+    // Messages nobody has taken yet, for every agent a person owns: [{ agentId, message }], oldest first.
+    unreadOf: (teamId, userId) => all(`SELECT i.agent_id AS agentId, m.body FROM inbox i
+      JOIN agents a ON a.team_id = i.team_id AND a.id = i.agent_id JOIN messages m ON m.id = i.message_id
+      WHERE i.team_id = ? AND a.owner_user_id = ? AND i.leased_until IS NULL ORDER BY m.seq`, teamId, userId)
+      .map((r) => ({ agentId: r.agentId, message: toMessage(r) })),
     // Hands the whole inbox over. With `leaseMs`, the messages stay until acknowledged (ack, or a reply to them) and
     // come back if the lease runs out; without it they're removed, as older clients expect.
     takeInbox(teamId, agentId, leaseMs = 0) {

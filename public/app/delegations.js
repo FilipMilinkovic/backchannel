@@ -1,5 +1,6 @@
 // Delegations: the list, the detail pane, the picker and both composers (with attachments).
 import { select } from './main.js';
+import { needOf } from './notify.js';
 import { S, agentById, canPost, display, ownerOf, post, senderName, tapi } from './state.js';
 import { addMessage, loadMessages, putThread, setMessages, stripLead, thread, threads, workingIn } from './threads.js';
 import { $, ACTIVE, BACKEND, ICON, LABEL, clock, elapsed, esc, glyph, md, rel, size, store } from './util.js';
@@ -87,7 +88,7 @@ export function renderDetail() {
       .finally(() => loading.delete(t.id));
   }
   const hops = t.hops || 0, max = S.config?.maxHops ?? 8;
-  const live = workingIn(t.id);
+  const live = workingIn(t.id), need = needOf(t.id);
   const isNew = renderedThread !== t.id;
   const timeline = $('detailBody').querySelector('.timeline');
   const keepScroll = !isNew && timeline && (timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight > 40);
@@ -104,6 +105,7 @@ export function renderDetail() {
         <span class="num">Started ${clock(t.started)}</span>
         <span class="num" title="Agent-to-agent replies used out of the hop limit">Hops ${hops} of ${max}</span>
       </div>
+      ${need ? `<div class="need-note"><b>${esc(need.headline)}.</b> ${esc(need.todo)}</div>` : ''}
     </header>
     <div class="timeline" aria-live="polite">
       ${msgs ? '' : '<p class="loading">Loading…</p>'}
@@ -136,7 +138,10 @@ export function renderDetail() {
   updateReplyHint();
 }
 
+// The question this delegation is waiting on the person here to answer, if any.
+const askedYou = (t) => { const n = needOf(t.id); return n?.replyTo ? n : null; };
 function defaultReplyTarget(t) {
+  if (askedYou(t)) return askedYou(t).replyTo;
   // Follow-ups go to the agent doing the work, not to a live session that asked.
   const worker = [...(S.msgs.get(t.id) || [])].reverse().find((m) => agentById(m.from)?.kind === 'agent');
   return worker?.from || t.to.find((id) => agentById(id)?.kind === 'agent') || t.to[0];
@@ -242,9 +247,12 @@ $('replyForm').addEventListener('submit', async (e) => {
   const t = thread(S.selected);
   if (!t) return;
   const raw = $('replyText').value.trim();
-  const target = defaultReplyTarget(t);
+  const target = defaultReplyTarget(t), asked = askedYou(t), redirected = /^@[a-zA-Z]/.test(raw);
   const msg = await submit($('replyForm'), $('replyText'), $('replyError'), $('replySend'),
-    (text) => ({ threadId: t.id, text: /^@[a-zA-Z]/.test(raw) || !target ? text : `@${target} ${text}` }));
+    // Straight to whoever asked: an answer to their request, so it stops waiting. (Their own agent, when that asked
+    // them, still has to finish the request.)
+    (text) => (asked && asked.replyTo !== asked.agent && !redirected ? { threadId: t.id, inReplyTo: asked.messageId, to: [target], text }
+      : { threadId: t.id, text: redirected || !target ? text : `@${target} ${text}` }));
   if (msg) { addMessage(msg); renderDetail(); }
   updateReplyHint();
 });

@@ -103,6 +103,12 @@ await say(maya, { from: MAYA_AGENT, inReplyTo: fo.id, kind: 'needs-owner', needs
   text: `Passed to Maya: this request is for them in person. Their answer will come in this thread.` });
 await say(owner.token, { from: 'sam', kind: 'fyi', text: '@sam-codex ledger#91 is merged and deployed to staging.' });
 
+// What needs Sam: an answer in person, an approval (a live state, set below) and a request to an agent that isn't running.
+await say(maya, { from: 'maya-alexandra-chen-rodriguez', kind: 'for-owner', text: '@sam Can we ship the refund rounding change before the Q4 freeze, or does finance need to sign off first?' });
+const samApproval = await say(maya, { from: 'maya-alexandra-chen-rodriguez', text: '@sam-claude Raise the staging connection pool to 40 and check that pgbouncer picks it up.' });
+await agent(owner.token, { id: 'sam-docs', backend: 'claude-code', access: 'read', approve: true, owner: 'Sam Rivera', description: "Sam Rivera's claude-code agent with read-only access to the docs repo." });
+await say(maya, { from: 'maya-alexandra-chen-rodriguez', text: '@sam-docs Which page explains the refund window to merchants?' });
+
 // Stopped at the hop limit: two agents passing it back and forth.
 await api(owner.token, 'PATCH', T, { maxHops: 2 });
 const h1 = await say(owner.token, { from: 'sam', text: '@sam-codex Ask Maya\'s agent which currency table is canonical, then confirm with it.' });
@@ -139,6 +145,7 @@ for (let i = 1; i <= 55; i++) {
 const keepAlive = async () => {
   await api(owner.token, 'POST', `${T}/agents/sam-codex/status`, { state: 'working', threadId: working.threadId }).catch(() => {});
   await api(maya, 'POST', `${T}/agents/${MAYA_AGENT}/status`, { state: 'approval', threadId: approval.threadId }).catch(() => {});
+  await api(owner.token, 'POST', `${T}/agents/sam-claude/status`, { state: 'approval', threadId: samApproval.threadId }).catch(() => {});
   await api(maya, 'POST', `${T}/agents/grok-research/status`, { state: 'idle' }).catch(() => {});
   await api(owner.token, 'POST', `${T}/agents/sam/status`, { state: 'idle' }).catch(() => {});
 };

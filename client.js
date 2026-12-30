@@ -94,8 +94,15 @@ const STATE_DIR = path.join(os.homedir(), '.backchannel');
 export const connectorFile = (id) => path.join(STATE_DIR, `connector-${id}.json`);
 const TOLD_FILE = path.join(STATE_DIR, 'activity-told.json');
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+// Written under another name, then renamed into place: other processes read these files at any moment, and would
+// otherwise now and then find one half written.
 const writeJson = (file, data) => {
-  try { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600 }); } catch {}
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch {}
 };
 
 // `info` is the connector's current state ({ pid, cwd, backend, conversation, service }); `entry`, when given, is a
@@ -143,6 +150,27 @@ export class Hub {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) { const e = new Error(data.error || `hub ${res.status}`); e.status = res.status; throw e; }
     return data;
+  }
+
+  // Follows a live stream (server-sent events) until it ends, handing over each event in order. The hub writes something
+  // at least every 20 seconds, so a minute of silence means the connection died.
+  async stream(p, onEvent, silenceMs = 60_000) {
+    const ctrl = new AbortController();
+    let timer = null;
+    const heard = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort(new Error('the connection went silent')), silenceMs); };
+    heard();
+    try {
+      const res = await fetch(this.url + p, { headers: this.token ? { authorization: `Bearer ${this.token}` } : {}, signal: ctrl.signal });
+      if (!res.ok) { const body = await res.json().catch(() => ({})); throw Object.assign(new Error(body.error || `hub ${res.status}`), { status: res.status }); }
+      const decoder = new TextDecoder();
+      let buffered = '';
+      for await (const chunk of res.body) {
+        heard();
+        const events = (buffered + decoder.decode(chunk, { stream: true })).split('\n\n');
+        buffered = events.pop();
+        for (const e of events) if (e.startsWith('data: ')) await onEvent(JSON.parse(e.slice(6)));
+      }
+    } finally { clearTimeout(timer); ctrl.abort(); }
   }
 
   // Picks the team: the configured one, or the user's only team. Call once before team-scoped calls.

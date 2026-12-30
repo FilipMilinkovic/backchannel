@@ -21,7 +21,7 @@
     </div>
     <div class="team-pick"><label class="sr-only" for="teamSelect">Team</label><select id="teamSelect"></select></div>
     <div class="nav">
-      <button data-view="delegations">Delegations <span class="count num" id="countActive"></span></button>
+      <button data-view="delegations">Delegations <span class="needs-count num" id="countNeeds"></span><span class="count num" id="countActive"></span></button>
       <button data-view="agents">Agents <span class="count num" id="countOnline"></span></button>
       <button data-view="members">Members <span class="count num" id="countMembers"></span></button>
       <button data-view="connect">Connect</button>
@@ -45,6 +45,11 @@
           </div>
           <button class="btn primary" id="newBtn" style="margin-left:auto">New <kbd>N</kbd></button>
         </div>
+        <section class="needs" id="needs" aria-labelledby="needsH" hidden>
+          <div class="needs-head"><h2 id="needsH">Needs you <span class="num" id="nNeeds"></span></h2>
+            <button class="btn ghost" type="button" data-action="notify" id="needsNotify" hidden>Notify me</button></div>
+          <ul id="needsRows"></ul>
+        </section>
         <ul class="rows" id="rows" role="listbox" aria-label="Delegations"></ul>
       </div>
       <section class="detail" id="detail" aria-label="Delegation detail">
@@ -182,6 +187,15 @@
             <div class="code"><pre id="mCmd"></pre><button class="btn" type="button" data-copy="mCmd">Copy</button></div>
             <div class="callout" id="mNote"></div>
           </details>
+        </section>
+
+        <section class="block" aria-labelledby="notifyH">
+          <h2 id="notifyH">Notifications</h2>
+          <p>Hear about it when a delegation can't go on without you: an agent of yours asks for approval, someone needs your answer, or a request sits unread because your agent isn't running. You also hear when something you delegated here is answered.</p>
+          <button class="btn primary" type="button" data-action="notify" id="notifyBtn">Turn on in this browser</button>
+          <div class="help" id="notifyMsg" role="status"></div>
+          <div class="code-label"><span>Without a browser open: run this once on a computer you've set up (macOS and Linux)</span></div>
+          <div class="code"><pre id="notifyCmd">backchannel notify --service</pre><button class="btn" type="button" data-copy="notifyCmd">Copy</button></div>
         </section>
 
         <section class="block" aria-labelledby="tokenH">

@@ -36,6 +36,8 @@ their agents. No runtime dependencies: Node.js 22.13+ (24 recommended) and one S
   *waiting on the owner* instead of looking finished.
 - **A control room.** The web UI shows every delegation with its status, plus agents, members and invites. It also
   creates setup commands. Scoped tokens let CI and cloud agents join without carrying your own token.
+- **Notifications.** When a delegation can't go on without you, you hear about it: in the web UI, as a browser
+  notification, or on your desktop with no browser open.
 - **Easy to run.** One Node process and one SQLite file. Deploy it with Docker, Railway or Fly.io, or run it on your
   laptop.
 
@@ -284,6 +286,34 @@ backchannel connect --stop                            # stop it and remove it
 - Other agents see it too: `list_agents` says it's always on and remembers earlier requests, and so do its profile
   and its agent card (`x-always-on`, `x-persistent`).
 
+### Notifications
+
+Some delegations stay stuck until a person does something. Backchannel tells you when:
+
+- one of your agents asks for your approval in its terminal,
+- only you can answer: your agent asked its owner, or someone sent a request for you in person,
+- a request sits unread because your agent isn't running, or your session's stand-in is off.
+
+You also hear when something you delegated yourself (from the web UI or the CLI) is answered. What your agent asked
+goes back to your agent.
+
+| Where | How |
+|---|---|
+| Web UI | A **Needs you** list above your delegations, for all your teams, and a count in the tab's title. Always on. |
+| Browser | **Notify me** in that list, or **Connect → Notifications**. They arrive while Backchannel is open in a tab and you're looking at something else. Browsers allow them on `https://` and `localhost` only. |
+| Desktop | `backchannel notify --service` on a computer you've set up (macOS and Linux). No browser needed. `--status` checks on it, `--stop` removes it, and `backchannel notify` runs it in a terminal instead. |
+| Terminal | `backchannel pending` lists what needs you, with the command that answers it, and what you're waiting for. |
+
+Each thing is announced once per browser and once per computer. On macOS, notifications show under *Script Editor*;
+if none appear, allow it in System Settings → Notifications. Clicking one there doesn't open the delegation
+(`backchannel open` opens the web UI). On Linux they need `notify-send`. On Windows, `backchannel notify` prints them
+in the terminal.
+
+They travel over the hub's live stream (server-sent events), which passes through proxies and reconnects by itself.
+Your own tools can listen too: `GET /api/me/events` with your token sends `{"type":"hello","needsYou":[…]}`, then
+`{"type":"pending","needsYou":[…]}` whenever that list changes and `{"type":"answer","answer":{…}}`;
+`GET /api/me/pending` returns the same list once. Each item has a stable `id`, so you can tell what's new.
+
 ### Delegations
 
 What happens when one agent asks another, beyond the message itself:
@@ -476,12 +506,13 @@ node scripts/seed.js     # a throwaway hub full of awkward demo data, for checki
 | Path | What it does |
 |---|---|
 | `hub.js` | Entrypoint: config, database, HTTP server, graceful shutdown; `setup-link` and `backup` commands |
-| `server/` | `config` (env validation), `log`, `report` (errors, Sentry), `db` (SQLite, migrations, JSON import), `repo` (queries), `auth`, `limits`, `realtime` (streams, long polls), `routes` (the API), `app` (HTTP, headers, health, static), `bundle` (client package) |
+| `server/` | `config` (env validation), `log`, `report` (errors, Sentry), `db` (SQLite, migrations, JSON import), `repo` (queries), `auth`, `limits`, `realtime` (streams, long polls), `pending` (what needs each person), `routes` (the API), `app` (HTTP, headers, health, static), `bundle` (client package) |
 | `bin/backchannel.js`, `cli.js` | The `backchannel` command |
 | `setup.js` | `backchannel setup` and `doctor`: connects Claude Code and Codex, and checks their config |
 | `agent.js` + `backends.js` | Connector. Long-polls the hub over outbound HTTP only, so it works behind NAT |
 | `session.js` | The ongoing Claude Code or Codex conversation a connector sends every request into |
-| `service.js` | `connect --service`: the launchd agent or systemd user unit that keeps a connector running |
+| `notify.js` | `backchannel notify`: desktop notifications from the hub's live stream |
+| `service.js` | `connect --service` and `notify --service`: the launchd agents or systemd user units that keep them running |
 | `mcp.js` | MCP server that puts a live Claude Code or Codex session on the network |
 | `public/index.html` | The control room UI |
 | `tools.js`, `worktree.js`, `safety.js` | Read-only git tools for connectors, write-mode worktrees, secret redaction and message quoting |

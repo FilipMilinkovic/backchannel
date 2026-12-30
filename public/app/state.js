@@ -11,6 +11,7 @@ export const S = {
   threads: new Map(), msgs: new Map(), counts: null, olderCursor: undefined, activity: {},
   view: 'delegations', filter: store.get('bc.filter', 'active'), selected: null, composing: true,
   fresh: new Set(), connected: false,
+  needsYou: [], // what's waiting on this person, in any team (server/pending.js)
 };
 // ---------- data ----------
 export async function api(path, opts = {}) {

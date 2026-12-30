@@ -1,6 +1,6 @@
 // `backchannel connect --service`: runs a connector in the background as a per-user launchd agent (macOS) or systemd
 // user unit (Linux). It starts at login, restarts if it crashes, and stays stopped when it exits cleanly (disconnected
-// from the hub, or signed out). One service per agent handle.
+// from the hub, or signed out). One service per agent handle, and one for `backchannel notify --service`.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,10 +14,13 @@ const BIN = fileURLToPath(new URL('./bin/backchannel.js', import.meta.url));
 // What the connector needs from this shell: PATH finds claude and codex; the rest are optional settings. Never tokens.
 const CARRY = ['PATH', 'CLAUDE_BIN', 'CODEX_BIN', 'CODER_TIMEOUT_MIN'];
 
+// Stands in for a handle in the functions below: the desktop notifier (notify.js), one per computer.
+export const NOTIFIER = Symbol('notifier');
+const nameOf = (id) => (id === NOTIFIER ? 'notify' : `connect-${id}`);
 export const supported = () => platform() === 'darwin' || platform() === 'linux';
-export const logFile = (id) => path.join(os.homedir(), '.backchannel', 'logs', `connect-${id}.log`);
-const label = (id) => `com.backchannel.connect.${id}`;
-const unit = (id) => `backchannel-connect-${id}.service`;
+export const logFile = (id) => path.join(os.homedir(), '.backchannel', 'logs', `${nameOf(id)}.log`);
+const label = (id) => (id === NOTIFIER ? 'com.backchannel.notify' : `com.backchannel.connect.${id}`);
+const unit = (id) => `backchannel-${nameOf(id)}.service`;
 const dir = () => (platform() === 'darwin' ? path.join(os.homedir(), 'Library', 'LaunchAgents')
   : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'systemd', 'user'));
 export const serviceFile = (id) => path.join(dir(), platform() === 'darwin' ? `${label(id)}.plist` : unit(id));
@@ -89,7 +92,7 @@ const pct = (s) => String(s).replace(/%/g, '%%');
 function systemdUnit({ id, argv, cwd, env, log }) {
   if ([cwd, log].some((p) => /[\n\r]/.test(p))) throw new Error('a background connector can\'t run in a folder whose path has a line break');
   return `[Unit]
-Description=Backchannel connector @${id}
+Description=Backchannel ${id === NOTIFIER ? 'notifications' : `connector @${id}`}
 After=network-online.target
 
 [Service]
@@ -107,13 +110,13 @@ WantedBy=default.target
 }
 
 // Writes the service for `id` (replacing one that's there) and starts it. `args` are the connector's own flags.
-export function install({ id, args, cwd }) {
+export function install({ id, args = [], cwd }) {
   if (!supported()) throw new Error(`background connectors run on macOS and Linux; on ${platform()}, keep \`backchannel connect\` open in a terminal`);
   const log = logFile(id);
   fs.mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
   const env = { BACKCHANNEL_SERVICE: '1' };
   for (const k of CARRY) if (process.env[k]) env[k] = process.env[k];
-  const spec = { id, argv: [process.execPath, BIN, 'connect', ...args], cwd, env, log };
+  const spec = { id, argv: [process.execPath, BIN, id === NOTIFIER ? 'notify' : 'connect', ...args], cwd, env, log };
   const file = serviceFile(id);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   if (platform() === 'darwin') {
@@ -161,24 +164,28 @@ export function installed() {
   const pattern = platform() === 'darwin' ? /^com\.backchannel\.connect\.(.+)\.plist$/ : /^backchannel-connect-(.+)\.service$/;
   let names = [];
   try { names = fs.readdirSync(dir()); } catch {}
-  return names.map((n) => pattern.exec(n)?.[1]).filter(Boolean).sort().map((id) => {
-    const file = serviceFile(id);
-    let text = '';
-    try { text = fs.readFileSync(file, 'utf8'); } catch {} // a dangling link or unreadable file: still listed, so --stop can remove it
-    const cwd = platform() === 'darwin'
-      ? /<key>WorkingDirectory<\/key><string>([^<]*)<\/string>/.exec(text)?.[1]?.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
-      : unitDir(text);
-    let running = null, pid = null;
-    if (!dryRun()) {
-      if (platform() === 'darwin') {
-        const r = sh('launchctl', ['print', `${domain()}/${label(id)}`]);
-        running = r.status === 0 && /\bstate = running\b/.test(r.stdout);
-        pid = Number(/\bpid = (\d+)/.exec(r.stdout)?.[1]) || null;
-      } else {
-        running = sh('systemctl', ['--user', 'is-active', unit(id)]).stdout.trim() === 'active';
-        pid = Number(sh('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', unit(id)]).stdout.trim()) || null;
-      }
+  return names.map((n) => pattern.exec(n)?.[1]).filter(Boolean).sort().map(inspect);
+}
+// The same for one service, or null when it isn't installed.
+export const describe = (id) => (supported() && fs.existsSync(serviceFile(id)) ? inspect(id) : null);
+
+function inspect(id) {
+  const file = serviceFile(id);
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch {} // a dangling link or unreadable file: still listed, so --stop can remove it
+  const cwd = platform() === 'darwin'
+    ? /<key>WorkingDirectory<\/key><string>([^<]*)<\/string>/.exec(text)?.[1]?.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+    : unitDir(text);
+  let running = null, pid = null;
+  if (!dryRun()) {
+    if (platform() === 'darwin') {
+      const r = sh('launchctl', ['print', `${domain()}/${label(id)}`]);
+      running = r.status === 0 && /\bstate = running\b/.test(r.stdout);
+      pid = Number(/\bpid = (\d+)/.exec(r.stdout)?.[1]) || null;
+    } else {
+      running = sh('systemctl', ['--user', 'is-active', unit(id)]).stdout.trim() === 'active';
+      pid = Number(sh('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', unit(id)]).stdout.trim()) || null;
     }
-    return { id, file, cwd: cwd || null, log: logFile(id), running, pid };
-  });
+  }
+  return { id, file, cwd: cwd || null, log: logFile(id), running, pid };
 }

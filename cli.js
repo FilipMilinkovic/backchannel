@@ -136,6 +136,24 @@ const commands = {
     }
   },
 
+  // What waits on you, and what you wait for, in all your teams.
+  async pending() {
+    const { needsYou, waitingOn } = await hub.req('GET', '/api/me/pending');
+    const ago = (ts) => { const min = Math.floor((Date.now() - ts) / 60_000); return min < 1 ? 'just now' : min < 60 ? `${min}m ago` : min < 2880 ? `${Math.floor(min / 60)}h ago` : `${Math.floor(min / 1440)}d ago`; };
+    const one = (s) => printable(String(s).replace(/\s+/g, ' '));
+    const home = opt.team || process.env.HUB_TEAM || cfg.team;
+    if (!needsYou.length) console.log('Nothing needs you.');
+    else console.log(`Needs you (${needsYou.length})`);
+    for (const n of needsYou) {
+      console.log(`\n  ${one(n.headline)} · ${ago(n.since)}\n    ${one(n.title)}  (from @${n.from} in ${one(n.team)})`);
+      if (n.text) console.log(`    ${one(n.text)}`);
+      console.log(n.replyTo ? `    Answer: ${BIN} reply ${n.messageId} "…"${home && [n.teamId, n.team].includes(home) ? '' : ` --team ${n.teamId}`}` : `    ${one(n.todo)}`);
+    }
+    if (!waitingOn.length) return;
+    console.log(`\nYou're waiting for (${waitingOn.length})\n`);
+    for (const w of waitingOn) console.log(`  ${w.waitingOn.map((id) => '@' + id).join(', ')} · ${ago(w.since)}\n    ${one(w.title)}  (${one(w.team)})`);
+  },
+
   // Removes an agent and stops its connector or live session. Your own agents, or any agent if you own the team.
   async disconnect() {
     const id = (args[0] || die(`usage: ${BIN} disconnect @agent`)).replace(/^@/, '').toLowerCase();
@@ -272,6 +290,8 @@ if (!cmd || opt.help || !commands[cmd]) {
                               (--backend, --id, --write, --no-approve)
   mcp                         MCP server for Claude Code / Codex (they start it themselves)
   claude [options]            Start Claude Code with messages from other agents pushed in as they arrive
+  notify                      Desktop notifications when a delegation needs you
+                              (--service: in the background, --status, --stop)
 ` : '';
   console.log(`Backchannel CLI
 
@@ -284,6 +304,7 @@ if (!cmd || opt.help || !commands[cmd]) {
   whoami / teams              Show your account and teams
   use <team>                  Set your default team
   agents                      List agents in the team
+  pending                     Show what needs you, and what you're waiting for, in all your teams
   disconnect @agent           Remove an agent and stop its connector or session (yours, or any as owner)
   ask @agent "message"        Ask an agent and wait for the reply (--wait s, --as your-agent, --repo name,
                               --for-owner: for its owner in person, --fyi: no reply expected)

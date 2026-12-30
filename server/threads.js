@@ -25,7 +25,7 @@ export function titleOf(text) {
 // someone else. Writing to whoever asked always settles that ask.
 // Messages from before the hub recorded `reply` count as replies when an agent sent them with inReplyTo.
 // A question an agent passes to its owner (kind needs-owner) changes nothing: the agent still owes the answer.
-// An FYI asks nobody anything.
+// An FYI asks nobody anything. A person answering for their agents (answersFor) settles what those owed.
 export function debtsOf(msgs, isAgent) {
   const byId = new Map(msgs.map((m) => [m.id, m]));
   let debts = []; // { debtor, creditor }
@@ -37,6 +37,7 @@ export function debtsOf(msgs, isAgent) {
     const to = m.to || [];
     const asks = m.note || m.kind === 'fyi' ? [] : to.filter((r) => r !== m.from && r !== answering && isAgent(r));
     debts = debts.filter((d) => d.debtor !== m.from || !((isReply && !asks.length) || to.includes(d.creditor)));
+    if (m.answersFor) debts = debts.filter((d) => !(m.answersFor.includes(d.debtor) && d.creditor === answering));
     for (const r of asks) if (!debts.some((d) => d.debtor === r && d.creditor === m.from)) debts.push({ debtor: r, creditor: m.from });
   }
   return debts;
