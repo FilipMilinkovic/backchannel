@@ -204,7 +204,8 @@ test('mcp: a request the stand-in cannot answer goes back to the session', async
   await until(async () => (await h.ok(p + '/agents', filip.token)).some((x) => x.id === 'filip' && x.online));
   await h.ok(p + '/agents', steve.token, 'POST', { id: 'steve' });
   await h.ok(p + '/messages', steve.token, 'POST', { from: 'steve', text: '@filip please rotate the key' });
-  await until(() => /stand-in could not answer: unknown backend "missing"/.test(a.logs()));
+  // The stand-in looks for overdue requests every 5 seconds.
+  await until(() => /stand-in could not answer: unknown backend "missing"/.test(a.logs()), 15000);
   assert.match(await a.call('check_inbox', { wait_seconds: 5 }), /please rotate the key/);
   await delay(500);
   assert.doesNotMatch(a.logs(), /standing in for @filip on a request from @steve[\s\S]*standing in for @filip/, 'not retried');
